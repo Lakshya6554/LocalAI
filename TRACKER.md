@@ -65,7 +65,10 @@ M5.3 and M5 gate verification on macOS with Python 3.13.9 and Ollama 0.40.22. A 
 - [ ] **M6.1** Build and verify installable desktop packages for macOS, Windows, and Linux. Connect folder selection, index status, and local model settings to the existing services.
 - [ ] **M6.2** Design a modern chat-first interface with a conversation sidebar, a multiline composer, streaming responses, and stop and retry controls. Preserve conversations locally and support keyboard navigation.
 - [ ] **M6.3** Show clickable citations with passage previews and a way to open the original file. Let users limit a chat to selected folders and show actionable indexing and model errors.
-- [ ] **M6 gate** On macOS, Windows, and Linux, start with a fresh desktop workspace, register and index a folder, ask a question and a follow-up, open a cited file, then restart and reopen the conversation.
+- [ ] **M6.4** Resolve explicit filenames and relative paths against registered files before searching their contents. Handle duplicate names by showing their paths. Surface missing files, pending indexing, and extraction failures so users can tell why a reference is unavailable. Build a regression set of real misses, exact names, paraphrases, and multi-file questions. Measure source recall, answer and citation accuracy, and latency with the current retrieval pipeline.
+- [ ] **M6.5** Maintain a bounded context for each chat using recent user and assistant turns, selected files, and citations. Summarize older turns as needed. Use earlier turns to interpret follow-ups and retrieve fresh evidence for factual answers. Verify that references such as “that file” survive a restart and that a new chat starts with its own context.
+- [ ] **M6.6** Add a Docker Compose file that starts the backend, Ollama, model initialization, and a browser UI with `docker compose up -d --build`. Mount the selected host folders and persist workspace data, indexes, and downloaded models in volumes. Add readiness checks, verify that the desktop app can use the same backend, and compare native and containerized Ollama performance on macOS.
+- [ ] **M6 gate** On macOS, Windows, and Linux, start with a fresh desktop workspace, register and index a folder, reference a file by name, ask a follow-up that relies on the conversation, open a cited file, then restart and continue the chat. Verify that the Compose stack can index a mounted folder and answer a question from the browser UI.
 
 The M6 desktop app now uses React and Electron with a bundled Python engine. The Apple Silicon DMG passed checksum verification. Its packaged app passed the live macOS walkthrough for folder selection, indexing, an Ollama answer, a citation preview, and reopening a conversation after restart. All 26 Python tests passed. The native build workflow defines Windows NSIS and Linux AppImage targets. The new Windows and Linux packages remain to be built and verified.
 
@@ -94,13 +97,14 @@ A later macOS startup report revealed that the older copy in Applications failed
 
 ## M10 — Hybrid retrieval and evaluation
 
-- [ ] **M10.1** Choose and implement keyword search. Add result fusion and reranking to the shared retrieval path.
-- [ ] **M10.2** Label representative questions and expected sources and run repeatable keyword-only, vector-only, hybrid, and reranked comparisons.
-- [ ] **M10 gate** Publish the metrics in the [verification plan](IMPLEMENTATION_PLAN.md#verification) and use the results to justify the default retrieval strategy.
+- [ ] **M10.1** Research and benchmark lexical search, hybrid result fusion, reranking, embedding models, and chunking changes against the M6.4 regression set. Implement the approach that improves retrieval and citations within the latency budget.
+- [ ] **M10.2** Expand the evaluation set and run repeatable keyword-only, vector-only, hybrid, and reranked comparisons at the same cutoff. Report source recall, ranking quality, answer and citation accuracy, and typical and tail latency.
+- [ ] **M10.3** Compare embedded Qdrant, Qdrant server, and Milvus on the same corpus, embeddings, and retrieval settings at representative scales. Record query latency, index build time, storage, and operational effort. Use the results to decide whether to keep Qdrant or plan a migration.
+- [ ] **M10 gate** Publish the metrics in the [verification plan](IMPLEMENTATION_PLAN.md#verification) and use the results to justify the default retrieval strategy and vector store.
 
 ## M11 — Hardening and release
 
-- [ ] **M11.1** Add reproducible Docker development setup, structured logging, and actionable errors. Keep the daemon on the host.
+- [ ] **M11.1** Harden the Compose setup for release with structured logging, actionable errors, and documented recovery. Verify monitoring on supported folder mounts and document when a host watcher is needed.
 - [ ] **M11.2** Run the automated CLI suite and review restart recovery, partial index failures, filesystem boundaries, model prompts, credentials, and cloud consent. Benchmark and address release-blocking bottlenecks.
 - [ ] **M11.3** Finalize installation, supported platform, configuration, privacy, and troubleshooting documentation.
 - [ ] **M11 gate** Verify the documented install from a clean environment and record the outcome of the core workflow and recovery tests.

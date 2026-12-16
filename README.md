@@ -1,6 +1,16 @@
 # LocalAI
 
-LocalAI is a command-line assistant for searching and asking questions about files on your computer. Register folders once, search their contents by meaning, and get answers that cite the original file and, where available, a page, heading, or spreadsheet row.
+LocalAI is a desktop and command-line assistant for searching and asking questions about files on your computer. Index a folder, search its contents by meaning, and get answers with citations to the original files and their locations.
+
+[Desktop setup](#desktop-app) · [CLI setup](#install-the-cli)
+
+## Desktop preview
+
+Ask a question about your documents, then click a citation to preview the source alongside the conversation. These screenshots use the repository’s synthetic travel policy files.
+
+![LocalAI answers a travel policy question with two citations and shows the selected text file in a right-hand preview pane](docs/screenshots/localai-source-preview.png)
+
+![LocalAI desktop home with searchable chat history, document prompts, and a folder selector](docs/screenshots/localai-desktop.png)
 
 ## Project status
 
