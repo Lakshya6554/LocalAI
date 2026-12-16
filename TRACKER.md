@@ -2,9 +2,9 @@
 
 [Implementation plan](IMPLEMENTATION_PLAN.md) · [Product requirements](PRD_Doc.md)
 
-- **Current milestone** M4 — Chunking and semantic search
-- **Next task** M4.1 — Chunk extracted text while preserving source locations
-- **Progress** 3 of 10 core milestone gates passed
+- **Current milestone** M5 — Grounded answers and MVP
+- **Next task** M5.1 — Connect `ask` to semantic retrieval and a configurable local generation provider
+- **Progress** 4 of 10 core milestone gates passed
 
 Check off tasks when their behavior has been verified. When passing a milestone gate, add the test command, result, or other evidence below it and update the progress above. Keep any blocker with the affected task.
 
@@ -39,11 +39,13 @@ Verification on macOS with Python 3.13.9. `python -m pytest` verified location m
 
 ## M4 — Chunking and semantic search
 
-- [ ] **M4.1** Chunk text along document boundaries where practical and preserve source locations with each chunk.
-- [ ] **M4.2** Select the local Qdrant mode and embedding model. Initialize vector storage and persist the embedding model version to support rebuilds.
-- [ ] **M4.3** Connect indexing to the queue. Verify retryable vector replacement and cleanup for changed files, deletions, and removed folders.
-- [ ] **M4.4** Implement semantic `search` with snippets, source locations, and optional folder and file-type filters.
-- [ ] **M4 gate** A paraphrase retrieves the expected chunk and source. Reindexing without content changes skips redundant embeddings, and an interrupted index write leaves results consistent.
+- [x] **M4.1** Chunk text along document boundaries where practical and preserve source locations with each chunk.
+- [x] **M4.2** Select the local Qdrant mode and embedding model. Initialize vector storage and persist the embedding model version to support rebuilds.
+- [x] **M4.3** Connect indexing to the persisted extraction state. Verify retryable vector replacement and cleanup for changed files, deletions, and removed folders.
+- [x] **M4.4** Implement semantic `search` with snippets, source locations, and optional folder and file-type filters.
+- [x] **M4 gate** A paraphrase retrieves the expected chunk and source. Reindexing without content changes skips redundant embeddings, and an interrupted index write leaves results consistent.
+
+M4 uses on-disk Qdrant local mode and the Sentence Transformers model `sentence-transformers/all-MiniLM-L6-v2` at revision `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`. On macOS with Python 3.13.9, the installed CLI ranked the travel-expense document first for a reimbursement paraphrase while using the cached model offline. `python -m pytest` verified source locations, filters, unchanged-file handling, and recovery after a partial vector write.
 
 ## M5 — Grounded answers and MVP
 

@@ -72,12 +72,19 @@ def test_scan_respects_exclusions_symlinks_and_workspace(localai, tmp_path):
     (tmp_path / "private" / "secret.txt").touch()
     (tmp_path / "nested" / "skip.csv").touch()
     (tmp_path / "elsewhere" / "keep.csv").touch()
+    for name in ("node_modules", "node_module", "NODE_MODULES"):
+        dependency = tmp_path / "nested" / name / "package"
+        dependency.mkdir(parents=True, exist_ok=True)
+        (dependency / "README.md").write_text("Dependency docs")
     (tmp_path / "irrelevant.bin").touch()
     (tmp_path / "skip.bak.txt").touch()
     (root / "cache" / "internal.txt").touch()
     (tmp_path / "alias.txt").symlink_to(tmp_path / "private" / "secret.txt")
     (tmp_path / "directory-alias").symlink_to(tmp_path / "nested", target_is_directory=True)
     os.mkfifo(tmp_path / "pipe.txt")
+    result = invoke("add", tmp_path / "nested" / "node_modules" / "package")
+    assert result.exit_code == 1
+    assert "node_modules or node_module are excluded" in result.stderr
     assert invoke("add", tmp_path).exit_code == 0
     with workspace.connect(root) as connection:
         rows = connection.execute("SELECT path FROM files").fetchall()

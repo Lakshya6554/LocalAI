@@ -12,11 +12,9 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import BinaryIO
 
-import yaml
-
 from localai.extractors import PROCESSORS
 from localai.jobs import enqueue
-from localai.workspace import WorkspaceError, connect
+from localai.workspace import NODE_MODULE_DIRECTORIES, WorkspaceError, connect, is_node_module_path, load_config
 
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -44,17 +42,7 @@ class ScanResult:
 
 
 def load_exclusions(workspace: Path) -> tuple[str, ...]:
-    try:
-        config = yaml.safe_load((workspace / "config.yaml").read_text(encoding="utf-8"))
-    except FileNotFoundError as error:
-        raise WorkspaceError("Missing workspace configuration. Run `localai init`.") from error
-    except yaml.YAMLError as error:
-        raise WorkspaceError(f"Invalid workspace configuration: {error}") from error
-    if config is None:
-        return ()
-    if not isinstance(config, dict):
-        raise WorkspaceError("Workspace configuration must be a YAML mapping.")
-    patterns = config.get("exclusions", [])
+    patterns = load_config(workspace).get("exclusions", [])
     if not isinstance(patterns, list) or any(
         not isinstance(pattern, str) or not pattern for pattern in patterns
     ):
@@ -123,6 +111,8 @@ def discover(
 ) -> tuple[dict[Path, FileSnapshot], dict[Path, str]]:
     files: dict[Path, FileSnapshot] = {}
     errors: dict[Path, str] = {}
+    if is_node_module_path(folder):
+        return files, errors
 
     def walk(directory: int, relative: Path) -> None:
         try:
@@ -130,7 +120,11 @@ def discover(
                 for entry in entries:
                     path = relative / entry.name
                     try:
-                        if entry.is_symlink() or folder / path == workspace:
+                        if (
+                            entry.name.lower() in NODE_MODULE_DIRECTORIES
+                            or entry.is_symlink()
+                            or folder / path == workspace
+                        ):
                             continue
                         is_directory = entry.is_dir(follow_symlinks=False)
                         if is_excluded(path, is_directory, patterns):
@@ -183,7 +177,11 @@ def save_file(
         enqueue(connection, result.lastrowid, 1, "process")
         return True
 
-    changed = existing["content_hash"] != content_hash
+    previous_suffix = Path(existing["path"]).suffix.lower()
+    changed = (
+        existing["content_hash"] != content_hash
+        or PROCESSORS.get(previous_suffix) is not PROCESSORS[snapshot.path.suffix.lower()]
+    )
     revision = existing["revision"] + changed
     previous_values = tuple(existing[key] for key in ("path", "size", "modified_ns", "device", "inode"))
     if changed or values[:-1] != previous_values:

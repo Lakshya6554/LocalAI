@@ -9,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from localai import extraction, jobs, scanner, workspace
+from localai import embeddings, extraction, indexing, jobs, retrieval, scanner, workspace
 
 app = typer.Typer(help="Manage your LocalAI workspace.", no_args_is_help=True)
 
@@ -110,18 +110,65 @@ def extract(ctx: typer.Context) -> None:
 
 
 @app.command()
+def index(ctx: typer.Context) -> None:
+    """Embed extracted documents and publish their searchable chunks."""
+    indexed = failed = skipped = 0
+    with report_errors():
+        for result in indexing.index_pending(ctx.obj):
+            if result.error is not None:
+                failed += 1
+                typer.echo(f"Indexing failed: {result.path}: {result.error}", err=True)
+            elif result.skipped:
+                skipped += 1
+                typer.echo(f"File changed during indexing: {result.path}", err=True)
+            else:
+                indexed += 1
+                typer.echo(f"Indexed: {result.path} ({result.chunks} chunks)")
+    typer.echo(f"Indexing complete: {indexed} indexed, {skipped} skipped, {failed} failed")
+    if failed or skipped:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def search(
+    ctx: typer.Context,
+    query: str,
+    limit: Annotated[int, typer.Option(min=1, max=100, help="Maximum matches.")] = 5,
+    folder: Annotated[Path | None, typer.Option(help="Restrict results to a registered folder.")] = None,
+    file_type: Annotated[str | None, typer.Option("--type", help="Restrict results by file extension.")] = None,
+) -> None:
+    """Find indexed passages by meaning."""
+    with report_errors():
+        hits = retrieval.search(ctx.obj, query, limit=limit, folder=folder, file_type=file_type)
+    if not hits:
+        typer.echo("No indexed matches. Use localai extract and localai index to process queued documents.")
+    for hit in hits:
+        location = retrieval.source_label(hit.location)
+        source = f"{hit.path} ({location})" if location else str(hit.path)
+        snippet = " ".join(hit.text.split())
+        if len(snippet) > 250:
+            snippet = snippet[:247] + "..."
+        typer.echo("".join(char for char in f"{hit.score:.3f}  {source}" if char.isprintable()))
+        typer.echo("  " + "".join(char for char in snippet if char.isprintable()))
+
+
+@app.command()
 def status(ctx: typer.Context) -> None:
     """Show discovery, queue, and indexing status."""
     with report_errors(), workspace.connect(ctx.obj) as connection:
+        collection = embeddings.settings_for(ctx.obj).collection
         connection.execute("BEGIN")
         folders, last_scan = connection.execute(
             "SELECT COUNT(*), MAX(last_scan_at) FROM folders"
         ).fetchone()
         discovered, extracted, indexed = connection.execute(
             """
-            SELECT COUNT(*), COUNT(CASE WHEN extracted_revision = revision THEN 1 END), COUNT(indexed_at)
-            FROM files WHERE present = 1
-            """
+            SELECT COUNT(*), COUNT(CASE WHEN files.extracted_revision = files.revision THEN 1 END),
+                   COUNT(CASE WHEN b.revision = files.revision AND b.collection = ? THEN indexed_at END)
+            FROM files LEFT JOIN vector_batches AS b ON b.id = files.vector_batch_id
+            WHERE files.present = 1
+            """,
+            (collection,),
         ).fetchone()
         counts = dict(connection.execute(
             """
@@ -135,6 +182,7 @@ def status(ctx: typer.Context) -> None:
         typer.echo(f"Discovered files: {discovered}")
         typer.echo(f"Extracted files: {extracted}")
         typer.echo(f"Indexed files: {indexed}")
+        typer.echo(f"Pending indexing: {extracted - indexed}")
         typer.echo(f"Pending jobs: {counts.get('pending', 0)}")
         typer.echo(f"Running jobs: {counts.get('running', 0)}")
         typer.echo(f"Failed jobs: {counts.get('failed', 0)}")
@@ -182,3 +230,5 @@ def remove(ctx: typer.Context, folder: Path) -> None:
         typer.confirm(f"Remove registration for {folder}?", abort=True)
         workspace.remove_folder(ctx.obj, folder)
     typer.echo(f"Removed registration: {folder}")
+    with report_errors():
+        indexing.prune_removed(ctx.obj)

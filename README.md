@@ -4,7 +4,7 @@ LocalAI is a planned command-line assistant for searching and asking questions a
 
 ## Project status
 
-The CLI initializes a workspace, scans registered folders, and extracts document text with source locations into SQLite. Vector indexing and search are planned. See the [delivery tracker](TRACKER.md) for current progress.
+The CLI initializes a workspace, scans registered folders, extracts document text, and searches indexed passages by meaning. Results include source locations. See the [delivery tracker](TRACKER.md) for current progress.
 
 ## Development setup
 
@@ -23,19 +23,30 @@ python -m pytest
 localai init
 localai add ~/Documents
 localai extract
+localai index
+localai search "deployment checklist" --folder ~/Documents --type md --limit 3
 localai list
 localai status
 localai reindex
 localai remove ~/Documents
 ```
 
+
+localai search "Internship offer letter" --limit 3
+localai search "Marksheet for 10th" --limit 3
+localai search "IOT Unit 2" --limit 3
+
 The default workspace is `~/.localai`. Choose a different location with `LOCALAI_WORKSPACE` or `localai --workspace /path/to/workspace init`. Folder registrations use canonical paths and reject overlapping roots. Removing a registration requires confirmation and preserves the original files.
 
-`add` scans the folder and queues supported files. Run `extract` to process those jobs and save text with page, section, line, or row references. After filesystem changes, run `reindex` followed by `extract`. To retry failed jobs, run `reindex --retry-failed` followed by `extract`. `status` shows scan errors, extraction progress, and queue counts.
+`add` scans the folder and queues supported files. `extract` saves text and its source locations, and `index` makes extracted text searchable. After filesystem changes, run `reindex`, `extract`, then `index`. Use `reindex --retry-failed` before extraction to requeue failed extraction jobs. `status` shows scan errors, queue counts, and how many files still need indexing.
+
+The first indexing run downloads the pinned [all-MiniLM-L6-v2 model](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) into the workspace. Embeddings and search run locally with the cached model and embedded Qdrant. Set `HF_HUB_OFFLINE=1` to use the cache without network access. To change models, set `embedding_model` to a sentence-transformer repository ID and `embedding_revision` to its 40-character commit ID in `config.yaml`, then run `index`.
 
 Extraction supports PDFs with selectable text, DOCX, UTF-8 TXT and Markdown, XLSX, and comma-delimited UTF-8 CSV. XLSX extraction reads saved cell values without recalculating formulas.
 
-To skip files or directories, edit `exclusions` in the workspace's `config.yaml`. Patterns without a slash match a file or directory name at any depth, patterns containing a slash match the path relative to each registered folder, and a trailing slash matches directories only. For example:
+LocalAI always skips `node_modules` and `node_module` at any depth. When an existing workspace is opened, LocalAI clears queued jobs and extracted text for those directories and removes them from search results. Run `localai index` to clean up any leftover vectors.
+
+To skip additional files or directories, edit `exclusions` in the workspace's `config.yaml`. Patterns without a slash match a file or directory name at any depth, patterns containing a slash match the path relative to each registered folder, and a trailing slash matches directories only. For example:
 
 ```yaml
 exclusions:
@@ -58,6 +69,8 @@ Scans skip symlinks and the active workspace. If a directory cannot be read, `st
 ```sh
 localai init
 localai add ~/Documents
+localai extract
+localai index
 localai status
 localai search "deployment checklist"
 localai ask "How do I roll back a deployment?"

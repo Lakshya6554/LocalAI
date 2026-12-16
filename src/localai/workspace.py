@@ -7,8 +7,20 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-SCHEMA_VERSION = 3
+import yaml
+
+SCHEMA_VERSION = 5
 DEFAULT_CONFIG = "# LocalAI workspace settings\nexclusions: []\n"
+NODE_MODULE_DIRECTORIES = ("node_modules", "node_module")
+
+DEPENDENCY_FILE_IDS = """
+    SELECT files.id
+    FROM files JOIN folders ON folders.id = files.folder_id
+    WHERE
+""" + " OR ".join(
+    f"instr(lower(folders.path) || '/' || lower(files.path) || '/', '/{name}/') > 0"
+    for name in NODE_MODULE_DIRECTORIES
+)
 
 MIGRATIONS = (
     (
@@ -76,11 +88,56 @@ MIGRATIONS = (
         )
         """,
     ),
+    (
+        "ALTER TABLE files ADD COLUMN vector_batch_id TEXT",
+        """
+        CREATE TABLE vector_batches (
+            id TEXT PRIMARY KEY,
+            file_id INTEGER NOT NULL,
+            revision INTEGER NOT NULL,
+            collection TEXT NOT NULL,
+            model TEXT NOT NULL,
+            model_revision TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE vector_chunks (
+            point_id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL REFERENCES vector_batches(id) ON DELETE CASCADE,
+            text TEXT NOT NULL,
+            location TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX vector_chunks_batch ON vector_chunks(batch_id)",
+    ),
+    (
+        # Leave the batch records so index maintenance can remove their Qdrant points.
+        f"""
+        DELETE FROM vector_chunks WHERE batch_id IN (
+            SELECT id FROM vector_batches WHERE file_id IN ({DEPENDENCY_FILE_IDS})
+        )
+        """,
+        f"DELETE FROM files WHERE id IN ({DEPENDENCY_FILE_IDS})",
+    ),
 )
 
 
 class WorkspaceError(Exception):
     """An operation cannot proceed in the current workspace."""
+
+
+def load_config(workspace: Path) -> dict:
+    try:
+        config = yaml.safe_load((workspace / "config.yaml").read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise WorkspaceError("Missing workspace configuration. Run localai init.") from error
+    except (yaml.YAMLError, UnicodeError) as error:
+        raise WorkspaceError(f"Invalid workspace configuration: {error}") from error
+    if config is None:
+        return {}
+    if not isinstance(config, dict):
+        raise WorkspaceError("Workspace configuration must be a YAML mapping.")
+    return config
 
 
 @contextmanager
@@ -144,7 +201,11 @@ def initialize(workspace: Path) -> None:
 
 
 def register_folder(workspace: Path, folder: Path) -> Path:
-    folder = folder.expanduser().resolve(strict=True)
+    requested = folder.expanduser()
+    folder = requested.resolve(strict=True)
+    requested = Path(os.path.abspath(requested))
+    if is_node_module_path(requested) or is_node_module_path(folder):
+        raise WorkspaceError("Folders inside node_modules or node_module are excluded.")
     if not folder.is_dir():
         raise WorkspaceError(f"Path is not a directory: {folder}")
     if not os.access(folder, os.R_OK | os.X_OK):
@@ -162,6 +223,10 @@ def register_folder(workspace: Path, folder: Path) -> Path:
                 raise WorkspaceError(f"Folder overlaps a registered folder: {registered}")
         connection.execute("INSERT INTO folders (path) VALUES (?)", (str(folder),))
     return folder
+
+
+def is_node_module_path(path: Path) -> bool:
+    return any(part.lower() in NODE_MODULE_DIRECTORIES for part in path.parts)
 
 
 def registered_folders(workspace: Path) -> list[Path]:
