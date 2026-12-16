@@ -2,34 +2,40 @@
 
 [Implementation plan](IMPLEMENTATION_PLAN.md) · [Product requirements](PRD_Doc.md)
 
-**Current milestone** M1 — Foundation and workspace  
-**Next task** M1.1 — Set up the installable Python CLI  
-**Progress** 0 of 10 core milestone gates passed
+- **Current milestone** M4 — Chunking and semantic search
+- **Next task** M4.1 — Chunk extracted text while preserving source locations
+- **Progress** 3 of 10 core milestone gates passed
 
 Check off tasks when their behavior has been verified. When passing a milestone gate, add the test command, result, or other evidence below it and update the progress above. Keep any blocker with the affected task.
 
 ## M1 — Foundation and workspace
 
-- [ ] **M1.1** Choose the supported Python and OS baseline. Set up the installable Python package, Typer entry point, and pytest.
-- [ ] **M1.2** Implement repeatable `localai init` with workspace configuration, SQLite schema and migrations, and directories for local storage, models, cache, and logs.
-- [ ] **M1.3** Implement `add`, `list`, and confirmed `remove`. Validate canonical paths and permissions, reject duplicates, and define how overlapping roots are handled.
-- [ ] **M1 gate** Initialize twice and verify multiple registrations persist across CLI invocations. Confirm that removing a registration leaves the original folder and files intact.
+- [x] **M1.1** Choose the supported Python and OS baseline. Set up the installable Python package, Typer entry point, and pytest.
+- [x] **M1.2** Implement repeatable `localai init` with workspace configuration, SQLite schema and migrations, and directories for local storage, models, cache, and logs.
+- [x] **M1.3** Implement `add`, `list`, and confirmed `remove`. Validate canonical paths and permissions, reject duplicates, and define how overlapping roots are handled.
+- [x] **M1 gate** Initialize twice and verify multiple registrations persist across CLI invocations. Confirm that removing a registration leaves the original folder and files intact.
+
+Verification on macOS with Python 3.13.9. An editable install succeeded, all four tests passed with `python -m pytest`, and the installed CLI passed a separate-process smoke test. The Python baseline is 3.11+. Overlapping roots are rejected.
 
 ## M2 — File scanner and queue
 
-- [ ] **M2.1** Recursively discover supported types, apply configurable exclusions, enforce registered-root boundaries, and handle inaccessible files and symlinks safely.
-- [ ] **M2.2** Track file identity, metadata, and content hashes. Compare scans to identify new, changed, moved, and deleted files while preserving records from incomplete scans.
-- [ ] **M2.3** Add SQLite-backed processing jobs with bounded workers, idempotent retries, interruption recovery, and inspectable failures.
-- [ ] **M2.4** Connect initial scans to `add`, expose manual reconciliation through `reindex`, and report counts, failures, last scan, and available storage usage through `status`.
-- [ ] **M2 gate** Scan nested fixtures twice, verify unchanged files create no duplicate jobs, and restart during processing to verify unfinished jobs resume.
+- [x] **M2.1** Recursively discover supported types, apply configurable exclusions, enforce registered-root boundaries, and handle inaccessible files and symlinks safely. Skip the active workspace when scanning a registered ancestor directory.
+- [x] **M2.2** Track file identity, metadata, and content hashes. Compare scans to identify new, changed, moved, and deleted files while preserving records from incomplete scans.
+- [x] **M2.3** Add SQLite-backed processing jobs with bounded workers, idempotent retries, interruption recovery, and inspectable failures.
+- [x] **M2.4** Connect initial scans to `add`, expose manual reconciliation through `reindex`, and report counts, failures, last scan, and available storage usage through `status`.
+- [x] **M2 gate** Scan nested fixtures twice, verify unchanged files create no duplicate jobs, and restart during processing to verify unfinished jobs resume.
+
+Verification on macOS with Python 3.13.9. `python -m pytest` covers repeated scans, changes, exclusions, incomplete scans, and queue recovery. An installed CLI smoke test verified that rescanning produced no duplicate job and a separate worker process reclaimed the same job after its lease expired.
 
 ## M3 — Document extraction
 
-- [ ] **M3.1** Define the shared extraction format and register processors. Extract TXT and Markdown with locations such as line ranges and headings.
-- [ ] **M3.2** Extract PDF text per page and DOCX headings, paragraphs, and tables.
-- [ ] **M3.3** Extract CSV rows and XLSX sheets with bounded memory and capture headers and row locations.
-- [ ] **M3 gate** Verify all six MVP formats produce source locations and a malformed file leaves the rest of its batch processable.
+- [x] **M3.1** Define the shared extraction format and register processors. Extract TXT and Markdown with locations such as line ranges and headings.
+- [x] **M3.2** Extract PDF text per page and DOCX headings, paragraphs, and tables.
+- [x] **M3.3** Extract CSV rows and XLSX sheets with bounded memory and capture headers and row locations.
+- [x] **M3 gate** Verify all six MVP formats produce source locations and a malformed file leaves the rest of its batch processable.
 - [ ] **M3 follow-up after MVP** Extract PPTX titles and text and verify results resolve to the correct slide.
+
+Verification on macOS with Python 3.13.9. `python -m pytest` verified location metadata for all six formats, isolated a malformed CSV without publishing partial text, and covered updates, deletions, and stale job leases.
 
 ## M4 — Chunking and semantic search
 

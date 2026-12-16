@@ -1,0 +1,1 @@
+"""LocalAI file assistant."""

@@ -1,0 +1,192 @@
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from localai import jobs, scanner, workspace
+from localai.cli import app
+
+
+@pytest.fixture
+def localai(tmp_path):
+    root = tmp_path.resolve() / "workspace"
+
+    def invoke(*args, answer=None):
+        return CliRunner().invoke(app, ["--workspace", str(root), *map(str, args)], input=answer)
+
+    assert invoke("init").exit_code == 0
+    return root, invoke
+
+
+def test_initial_scan_and_reindex_detect_file_changes(localai):
+    root, invoke = localai
+    documents = root.parent / "documents"
+    nested = documents / "nested"
+    nested.mkdir(parents=True)
+    changed = documents / "notes.TXT"
+    changed.write_text("first")
+    moved = nested / "old.md"
+    moved.write_text("move me")
+    deleted = nested / "obsolete.csv"
+    deleted.write_text("a,b")
+    initial = invoke("add", documents)
+    assert initial.exit_code == 0
+    assert "3 discovered, 3 new" in initial.stdout
+    assert "3 discovered, 0 new, 0 changed" in invoke("reindex").stdout
+    assert "Pending jobs: 3" in invoke("status").stdout
+
+    original = changed.stat()
+    changed.write_text("other")
+    os.utime(changed, ns=(original.st_atime_ns, original.st_mtime_ns))
+    moved.rename(documents / "renamed.md")
+    deleted.unlink()
+    (nested / "new.pdf").touch()
+
+    result = invoke("reindex")
+    assert result.exit_code == 0
+    assert "3 discovered, 1 new, 1 changed, 1 moved, 1 removed" in result.stdout
+    assert "Discovered files: 3" in invoke("status").stdout
+    assert "Pending jobs: 4" in invoke("status").stdout
+    with workspace.connect(root) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM processing_jobs").fetchone()[0] == 6
+        renamed = connection.execute(
+            "SELECT revision FROM files WHERE path = 'renamed.md'"
+        ).fetchone()
+        assert renamed["revision"] == 1
+        assert connection.execute(
+            "SELECT operation FROM processing_jobs WHERE operation = 'delete'"
+        ).fetchone()["operation"] == "delete"
+    assert "0 new, 0 changed, 0 moved, 0 removed" in invoke("reindex").stdout
+    assert invoke("remove", documents, answer="y\n").exit_code == 0
+    assert "Pending jobs: 0" in invoke("status").stdout
+    assert changed.read_text() == "other"
+
+
+def test_scan_respects_exclusions_symlinks_and_workspace(localai, tmp_path):
+    root, invoke = localai
+    (root / "config.yaml").write_text("exclusions: ['private/', 'nested/*.csv', '*.bak.txt']\n")
+    for directory in ("private", "nested", "elsewhere"):
+        (tmp_path / directory).mkdir()
+    (tmp_path / "private" / "secret.txt").touch()
+    (tmp_path / "nested" / "skip.csv").touch()
+    (tmp_path / "elsewhere" / "keep.csv").touch()
+    (tmp_path / "irrelevant.bin").touch()
+    (tmp_path / "skip.bak.txt").touch()
+    (root / "cache" / "internal.txt").touch()
+    (tmp_path / "alias.txt").symlink_to(tmp_path / "private" / "secret.txt")
+    (tmp_path / "directory-alias").symlink_to(tmp_path / "nested", target_is_directory=True)
+    os.mkfifo(tmp_path / "pipe.txt")
+    assert invoke("add", tmp_path).exit_code == 0
+    with workspace.connect(root) as connection:
+        rows = connection.execute("SELECT path FROM files").fetchall()
+    assert [row["path"] for row in rows] == ["elsewhere/keep.csv"]
+
+
+def test_partial_scan_preserves_unreadable_subtree(localai, monkeypatch):
+    root, invoke = localai
+    documents = root.parent / "documents"
+    inaccessible = documents / "private"
+    inaccessible.mkdir(parents=True)
+    (inaccessible / "old.txt").touch()
+    assert invoke("add", documents).exit_code == 0
+    (documents / "new.txt").touch()
+    real_open = os.open
+    documents_inode = documents.stat().st_ino
+
+    def open_with_denial(path, flags, *args, **kwargs):
+        if path == "private" and os.fstat(kwargs["dir_fd"]).st_ino == documents_inode:
+            raise PermissionError("permission denied")
+        return real_open(path, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scanner.os, "open", open_with_denial)
+        result = invoke("reindex")
+    assert result.exit_code == 1
+    assert "1 new, 0 changed, 0 moved, 0 removed" in result.stdout
+    state = invoke("status").stdout
+    assert "Discovered files: 2" in state
+    assert "permission denied" in state
+
+    moved = root.parent / "moved"
+    documents.rename(moved)
+    documents.symlink_to(moved, target_is_directory=True)
+    assert invoke("reindex").exit_code == 1
+    assert "Discovered files: 2" in invoke("status").stdout
+
+
+def test_processing_leases_recover_and_failures_can_be_retried(localai, monkeypatch):
+    root, invoke = localai
+    documents = root.parent / "documents"
+    documents.mkdir()
+    (documents / "work.txt").touch()
+    assert invoke("add", documents).exit_code == 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs.time, "time", lambda: 1000)
+        abandoned = jobs.claim(root, lease_seconds=10)
+        assert abandoned is not None and abandoned.relative_path == Path("work.txt")
+        assert jobs.claim(root) is None
+
+        patch.setattr(jobs.time, "time", lambda: 1011)
+        assert "Pending jobs: 1" in invoke("status").stdout
+        recovered = jobs.claim(root)
+        assert recovered is not None and recovered.id == abandoned.id
+        assert recovered.lease_token != abandoned.lease_token
+        assert not jobs.finish(root, abandoned)
+        assert jobs.finish(root, recovered, error="example processing error")
+        assert jobs.claim(root) is None
+        assert "example processing error" in invoke("status").stdout
+
+        assert "Failed jobs requeued: 1" in invoke("reindex", "--retry-failed").stdout
+        retried = jobs.claim(root)
+        assert retried is not None and retried.id == recovered.id
+        assert jobs.finish(root, retried)
+        assert jobs.claim(root) is None
+
+
+def test_changed_content_supersedes_an_inflight_job(localai):
+    root, invoke = localai
+    documents = root.parent / "documents"
+    documents.mkdir()
+    source = documents / "work.txt"
+    source.write_text("first version")
+    assert invoke("add", documents).exit_code == 0
+    old = jobs.claim(root)
+    assert old is not None
+    source.write_text("second version")
+
+    assert "1 changed" in invoke("reindex").stdout
+    assert not jobs.finish(root, old)
+    current = jobs.claim(root)
+    assert current is not None
+    assert current.file_id == old.file_id
+    assert current.revision == old.revision + 1
+    assert current.content_hash != old.content_hash
+    assert jobs.finish(root, current)
+
+
+def test_existing_m1_workspace_is_upgraded(tmp_path):
+    root = tmp_path / "legacy"
+    root.mkdir()
+    (root / "config.yaml").write_text(workspace.DEFAULT_CONFIG)
+    folder = tmp_path / "documents"
+    folder.mkdir()
+    (folder / "notes.txt").touch()
+    with sqlite3.connect(root / "metadata.db") as connection:
+        connection.execute(
+            """
+            CREATE TABLE folders (
+                id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+                registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute("INSERT INTO folders (path) VALUES (?)", (str(folder.resolve()),))
+        connection.execute("PRAGMA user_version = 1")
+    result = CliRunner().invoke(app, ["--workspace", str(root), "reindex"])
+    assert result.exit_code == 0
+    assert "1 discovered, 1 new" in result.stdout
+    with sqlite3.connect(root / "metadata.db") as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == workspace.SCHEMA_VERSION

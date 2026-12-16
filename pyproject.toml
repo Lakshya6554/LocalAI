@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "localai-file-assistant"
+version = "0.1.0"
+description = "A local-first assistant for searching and asking questions about your files"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "typer>=0.16,<1",
+    "PyYAML>=6,<7",
+    "PyMuPDF>=1.25,<2",
+    "python-docx>=1.2,<2",
+    "openpyxl>=3.1,<4",
+    "defusedxml>=0.7,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[project.scripts]
+localai = "localai.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
