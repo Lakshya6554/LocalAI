@@ -1,5 +1,7 @@
 import os
 import sqlite3
+import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -7,6 +9,13 @@ from typer.testing import CliRunner
 
 from localai import jobs, scanner, workspace
 from localai.cli import app
+
+
+def link_directory(link: Path, target: Path) -> None:
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 @pytest.fixture
@@ -79,9 +88,10 @@ def test_scan_respects_exclusions_symlinks_and_workspace(localai, tmp_path):
     (tmp_path / "irrelevant.bin").touch()
     (tmp_path / "skip.bak.txt").touch()
     (root / "cache" / "internal.txt").touch()
-    (tmp_path / "alias.txt").symlink_to(tmp_path / "private" / "secret.txt")
-    (tmp_path / "directory-alias").symlink_to(tmp_path / "nested", target_is_directory=True)
-    os.mkfifo(tmp_path / "pipe.txt")
+    if os.name != "nt":
+        (tmp_path / "alias.txt").symlink_to(tmp_path / "private" / "secret.txt")
+        os.mkfifo(tmp_path / "pipe.txt")
+    link_directory(tmp_path / "directory-alias", tmp_path / "elsewhere")
     result = invoke("add", tmp_path / "nested" / "node_modules" / "package")
     assert result.exit_code == 1
     assert "node_modules or node_module are excluded" in result.stderr
@@ -99,16 +109,17 @@ def test_partial_scan_preserves_unreadable_subtree(localai, monkeypatch):
     (inaccessible / "old.txt").touch()
     assert invoke("add", documents).exit_code == 0
     (documents / "new.txt").touch()
-    real_open = os.open
-    documents_inode = documents.stat().st_ino
+    real_open = scanner.open_child
 
-    def open_with_denial(path, flags, *args, **kwargs):
-        if path == "private" and os.fstat(kwargs["dir_fd"]).st_ino == documents_inode:
+    @contextmanager
+    def open_with_denial(directory, name):
+        if name == "private":
             raise PermissionError("permission denied")
-        return real_open(path, flags, *args, **kwargs)
+        with real_open(directory, name) as child:
+            yield child
 
     with monkeypatch.context() as patch:
-        patch.setattr(scanner.os, "open", open_with_denial)
+        patch.setattr(scanner, "open_child", open_with_denial)
         result = invoke("reindex")
     assert result.exit_code == 1
     assert "1 new, 0 changed, 0 moved, 0 removed" in result.stdout
@@ -118,7 +129,7 @@ def test_partial_scan_preserves_unreadable_subtree(localai, monkeypatch):
 
     moved = root.parent / "moved"
     documents.rename(moved)
-    documents.symlink_to(moved, target_is_directory=True)
+    link_directory(documents, moved)
     assert invoke("reindex").exit_code == 1
     assert "Discovered files: 2" in invoke("status").stdout
 

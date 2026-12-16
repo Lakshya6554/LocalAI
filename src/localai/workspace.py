@@ -190,14 +190,18 @@ def initialize(workspace: Path) -> None:
 
         config = workspace / "config.yaml"
         if not config.exists():
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=workspace, delete=False) as draft:
-                draft_path = Path(draft.name)
-                try:
-                    draft.write(DEFAULT_CONFIG)
-                    draft.close()
-                    draft_path.replace(config)
-                finally:
-                    draft_path.unlink(missing_ok=True)
+            write_config(config, DEFAULT_CONFIG)
+
+
+def write_config(path: Path, content: str) -> None:
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as draft:
+        draft_path = Path(draft.name)
+        try:
+            draft.write(content)
+            draft.close()
+            draft_path.replace(path)
+        finally:
+            draft_path.unlink(missing_ok=True)
 
 
 def register_folder(workspace: Path, folder: Path) -> Path:

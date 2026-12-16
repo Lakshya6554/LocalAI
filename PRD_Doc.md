@@ -5,7 +5,7 @@
 **Status:** Initial Product Specification  
 **Product Type:** Local-first AI Developer & Productivity Tool  
 **Initial Interface:** Command-Line Interface (CLI)  
-**Future Interface:** Desktop Application
+**Post-MVP Interface:** Desktop application for macOS, Windows, and Linux (Milestone 6)
 
 ---
 
@@ -123,7 +123,7 @@ The initial product will focus on developers and technical users because their w
 - Support multimodal search across text, images, video, and audio.
 - Provide indexing and query performance metrics.
 - Allow users to inspect indexing status and errors.
-- Make the architecture extensible for future desktop interfaces and integrations.
+- Support a desktop interface and future integrations through shared application services.
 
 ### 5.3 Success criteria
 
@@ -866,7 +866,7 @@ The exact schema will be finalized during implementation.
 - New file processors should be addable without changing the entire pipeline.
 - Embedding and LLM providers should be configurable.
 - Storage implementations should be replaceable behind defined interfaces.
-- The future desktop application should reuse the core processing and retrieval modules.
+- The desktop application in Milestone 6 should reuse the core processing and retrieval modules.
 
 ---
 
@@ -990,7 +990,23 @@ Development will proceed incrementally. Each milestone should produce a working 
 - Answers include source paths and page references where available.
 - Insufficient evidence is communicated clearly.
 
-### Milestone 6 — Background Monitoring
+### Milestone 6 — Desktop Application
+
+Build a desktop app for macOS, Windows, and Linux after the CLI document MVP. Use familiar AI chat patterns and give LocalAI its own visual identity. Reuse the existing workspace, indexing, retrieval, and answer services.
+
+**Scope**
+- Conversation sidebar with local history, a multiline composer, streamed answers, and stop and retry controls.
+- Native installer artifacts for macOS, Windows, and Linux that include the local Python engine.
+- Keyboard navigation, readable answer formatting, and feedback for model and indexing status.
+- Folder registration, chat scope selection, manual indexing, and local model settings.
+- Clickable citations with passage previews and access to original files.
+
+**Acceptance criteria**
+- Users can register and index a folder, ask a question and a follow-up, and open the original file from a citation.
+- Users can reopen a previous conversation after restarting the app.
+- The app shows actionable errors when the model is unavailable or indexing fails.
+
+### Milestone 7 — Background Monitoring
 
 **Scope**
 - Native background daemon.
@@ -1006,7 +1022,7 @@ Development will proceed incrementally. Each milestone should produce a working 
 - Deleted files are removed from the index.
 - Original files remain untouched.
 
-### Milestone 7 — Image Intelligence
+### Milestone 8 — Image Intelligence
 
 **Scope**
 - Image processing.
@@ -1020,7 +1036,7 @@ Development will proceed incrementally. Each milestone should produce a working 
 - OCR-extracted text can be searched.
 - Results identify the original image path.
 
-### Milestone 8 — Video and Audio Intelligence
+### Milestone 9 — Video and Audio Intelligence
 
 **Scope**
 - FFmpeg integration.
@@ -1035,7 +1051,7 @@ Development will proceed incrementally. Each milestone should produce a working 
 - Results include relevant timestamps.
 - Video frame and transcript results map to the original video.
 
-### Milestone 9 — Advanced Retrieval and ML Evaluation
+### Milestone 10 — Advanced Retrieval and ML Evaluation
 
 **Scope**
 - Hybrid retrieval.
@@ -1049,7 +1065,7 @@ Development will proceed incrementally. Each milestone should produce a working 
 - Retrieval strategies can be compared using a repeatable evaluation process.
 - Improvements are supported by measured results.
 
-### Milestone 10 — Hardening and Release Preparation
+### Milestone 11 — Hardening and Release Preparation
 
 **Scope**
 - Docker development environment.
@@ -1066,20 +1082,6 @@ Development will proceed incrementally. Each milestone should produce a working 
 - Core workflows pass automated tests.
 - The application recovers from common failures.
 - Privacy and filesystem access behavior are documented.
-
-### Future milestone — Desktop Application
-
-A desktop interface may be developed after the CLI workflow is stable.
-
-Potential capabilities:
-- Registered folder management.
-- Indexing dashboard.
-- Search interface.
-- Source previews.
-- Processing status.
-- Configuration and model settings.
-
-The desktop interface should reuse the existing core application rather than duplicate the processing logic.
 
 ---
 
@@ -1109,7 +1111,7 @@ The first MVP should focus on a complete document-search workflow rather than at
 - Image understanding.
 - Video processing.
 - Audio transcription.
-- Desktop UI.
+- Desktop UI (Milestone 6).
 - Gmail and Outlook integrations.
 - Distributed microservices.
 - Multi-user collaboration.

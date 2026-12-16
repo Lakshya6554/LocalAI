@@ -1,0 +1,64 @@
+{
+  "name": "localai-desktop",
+  "productName": "LocalAI",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local assistant for your files",
+  "author": "LocalAI",
+  "main": "electron/main.cjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "vite build",
+    "start": "npm run build && electron .",
+    "smoke": "node scripts/smoke.cjs",
+    "bundle:backend": "node scripts/bundle-backend.cjs",
+    "dist": "npm run build && npm run bundle:backend && electron-builder --publish never"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "electron": "^42.0.0",
+    "electron-builder": "^26.0.12",
+    "lucide-react": "^0.468.0",
+    "playwright-core": "^1.52.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "vite": "^6.4.0"
+  },
+  "build": {
+    "appId": "app.localai.desktop",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/backend/localai-engine",
+        "to": "engine"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": "dmg",
+      "icon": "assets/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.png"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Utility",
+      "icon": "assets/icon.png"
+    }
+  }
+}

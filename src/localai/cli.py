@@ -1,7 +1,6 @@
 """Command-line entry point for LocalAI."""
 
 import sqlite3
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,7 +8,8 @@ from typing import Annotated
 
 import typer
 
-from localai import embeddings, extraction, indexing, jobs, retrieval, scanner, workspace
+from localai import answers, extraction, indexing, jobs, retrieval, scanner, workspace
+from localai.status import read_status
 
 app = typer.Typer(help="Manage your LocalAI workspace.", no_args_is_help=True)
 
@@ -153,60 +153,41 @@ def search(
 
 
 @app.command()
+def ask(
+    ctx: typer.Context,
+    question: str,
+    limit: Annotated[int, typer.Option(min=1, max=100, help="Maximum passages to retrieve.")] = 5,
+    folder: Annotated[Path | None, typer.Option(help="Restrict evidence to a registered folder.")] = None,
+    file_type: Annotated[str | None, typer.Option("--type", help="Restrict evidence by file extension.")] = None,
+) -> None:
+    """Answer a question using indexed passages and a local language model."""
+    with report_errors():
+        answer = answers.ask(ctx.obj, question, limit=limit, folder=folder, file_type=file_type)
+    typer.echo("".join(char for char in answer.text if char.isprintable() or char == "\n"))
+    for source_id, hit in answer.sources.items():
+        location = retrieval.source_label(hit.location)
+        source = f"{hit.path} ({location})" if location else str(hit.path)
+        typer.echo(f"[{source_id}] " + "".join(char for char in source if char.isprintable()))
+
+
+@app.command()
 def status(ctx: typer.Context) -> None:
     """Show discovery, queue, and indexing status."""
-    with report_errors(), workspace.connect(ctx.obj) as connection:
-        collection = embeddings.settings_for(ctx.obj).collection
-        connection.execute("BEGIN")
-        folders, last_scan = connection.execute(
-            "SELECT COUNT(*), MAX(last_scan_at) FROM folders"
-        ).fetchone()
-        discovered, extracted, indexed = connection.execute(
-            """
-            SELECT COUNT(*), COUNT(CASE WHEN files.extracted_revision = files.revision THEN 1 END),
-                   COUNT(CASE WHEN b.revision = files.revision AND b.collection = ? THEN indexed_at END)
-            FROM files LEFT JOIN vector_batches AS b ON b.id = files.vector_batch_id
-            WHERE files.present = 1
-            """,
-            (collection,),
-        ).fetchone()
-        counts = dict(connection.execute(
-            """
-            SELECT CASE WHEN status = 'running' AND lease_until <= ? THEN 'pending' ELSE status END
-                   AS effective_status, COUNT(*)
-            FROM processing_jobs GROUP BY effective_status
-            """,
-            (time.time(),),
-        ).fetchall())
-        typer.echo(f"Registered folders: {folders}")
-        typer.echo(f"Discovered files: {discovered}")
-        typer.echo(f"Extracted files: {extracted}")
-        typer.echo(f"Indexed files: {indexed}")
-        typer.echo(f"Pending indexing: {extracted - indexed}")
-        typer.echo(f"Pending jobs: {counts.get('pending', 0)}")
-        typer.echo(f"Running jobs: {counts.get('running', 0)}")
-        typer.echo(f"Failed jobs: {counts.get('failed', 0)}")
-        typer.echo(f"Last scan (UTC): {last_scan or 'never'}")
-        typer.echo("Daemon: planned")
-        typer.echo(f"Metadata storage: {(ctx.obj / 'metadata.db').stat().st_size} bytes")
-        for error in connection.execute(
-            """
-            SELECT folders.path AS folder, scan_errors.path, scan_errors.message
-            FROM scan_errors JOIN folders ON folders.id = scan_errors.folder_id
-            ORDER BY folder, scan_errors.path
-            """
-        ):
-            typer.echo(f"Scan error: {Path(error['folder']) / error['path']}: {error['message']}")
-        for job in connection.execute(
-            """
-            SELECT j.id, j.last_error, folders.path AS folder, files.path
-            FROM processing_jobs AS j
-            JOIN files ON files.id = j.file_id
-            JOIN folders ON folders.id = files.folder_id
-            WHERE j.status = 'failed' ORDER BY j.id
-            """
-        ):
-            typer.echo(f"Failed job {job['id']}: {Path(job['folder']) / job['path']}: {job['last_error']}")
+    with report_errors():
+        state = read_status(ctx.obj)
+    typer.echo(f"Registered folders: {len(state.folders)}")
+    typer.echo(f"Discovered files: {state.discovered}")
+    typer.echo(f"Extracted files: {state.extracted}")
+    typer.echo(f"Indexed files: {state.indexed}")
+    typer.echo(f"Pending indexing: {state.extracted - state.indexed}")
+    typer.echo(f"Pending jobs: {state.pending}")
+    typer.echo(f"Running jobs: {state.running}")
+    typer.echo(f"Failed jobs: {state.failed}")
+    typer.echo(f"Last scan (UTC): {state.last_scan or 'never'}")
+    typer.echo("Daemon: planned")
+    typer.echo(f"Metadata storage: {state.storage_bytes} bytes")
+    for error in state.errors:
+        typer.echo(error)
 
 
 @app.command("list")

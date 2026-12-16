@@ -1,44 +1,64 @@
 # LocalAI
 
-LocalAI is a planned command-line assistant for searching and asking questions about files on your computer. Register folders once, search their contents by meaning, and get answers that cite the original file and, where available, a page, heading, or spreadsheet row.
+LocalAI is a command-line assistant for searching and asking questions about files on your computer. Register folders once, search their contents by meaning, and get answers that cite the original file and, where available, a page, heading, or spreadsheet row.
 
 ## Project status
 
-The CLI initializes a workspace, scans registered folders, extracts document text, and searches indexed passages by meaning. Results include source locations. See the [delivery tracker](TRACKER.md) for current progress.
+The CLI initializes a workspace, scans registered folders, extracts document text, searches indexed passages by meaning, and answers questions with a local model. See the [delivery tracker](TRACKER.md) for current progress.
 
-## Development setup
+## Install the CLI
 
-The initial platform is macOS with Python 3.11 or newer. From the project directory, run the following commands.
+Use Python 3.11 or newer. From the repository root on macOS or Linux, create and activate a virtual environment, then install LocalAI.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install .
+localai --help
+```
+
+On Windows, run the following in PowerShell.
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\localai.exe --help
+```
+
+For development, use an editable install in the activated environment.
+
+```sh
 python -m pip install -e '.[dev]'
 python -m pytest
 ```
 
-## Available commands
+## Index and search your documents
+
+Run these commands with a folder you want to search. The first `index` run downloads the pinned embedding model, then stores vectors in the local workspace. Set up Ollama before running `ask`.
 
 ```sh
 localai init
 localai add ~/Documents
 localai extract
 localai index
-localai search "deployment checklist" --folder ~/Documents --type md --limit 3
-localai list
 localai status
-localai reindex
-localai remove ~/Documents
+localai search "deployment checklist" --folder ~/Documents --type md --limit 3
+localai ask "How do I roll back a deployment?" --folder ~/Documents --type md
 ```
 
+You can also search for document names or topics from your own files.
 
+```sh
 localai search "Internship offer letter" --limit 3
 localai search "Marksheet for 10th" --limit 3
 localai search "IOT Unit 2" --limit 3
+```
 
 The default workspace is `~/.localai`. Choose a different location with `LOCALAI_WORKSPACE` or `localai --workspace /path/to/workspace init`. Folder registrations use canonical paths and reject overlapping roots. Removing a registration requires confirmation and preserves the original files.
 
 `add` scans the folder and queues supported files. `extract` saves text and its source locations, and `index` makes extracted text searchable. After filesystem changes, run `reindex`, `extract`, then `index`. Use `reindex --retry-failed` before extraction to requeue failed extraction jobs. `status` shows scan errors, queue counts, and how many files still need indexing.
+
+Use `localai list` to check the folders registered in the active workspace and `localai remove ~/Documents` to remove a registration and its indexed content. Confirm removal when prompted.
 
 The first indexing run downloads the pinned [all-MiniLM-L6-v2 model](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) into the workspace. Embeddings and search run locally with the cached model and embedded Qdrant. Set `HF_HUB_OFFLINE=1` to use the cache without network access. To change models, set `embedding_model` to a sentence-transformer repository ID and `embedding_revision` to its 40-character commit ID in `config.yaml`, then run `index`.
 
@@ -57,27 +77,75 @@ exclusions:
 
 Scans skip symlinks and the active workspace. If a directory cannot be read, `status` reports the error and existing records for that directory are preserved.
 
-## Planned document MVP
+## Local answers with Ollama
 
-- Index PDFs with extractable text, DOCX, TXT, Markdown, XLSX, and CSV files from registered folders.
-- Use `search` to find relevant passages and `ask` to get answers grounded in those passages.
-- Inspect indexing progress with `status` and pick up file changes with `reindex`.
-- Keep original files in place and process content locally by default. Sending content to a cloud model requires opt-in.
-
-### Example CLI workflow once implemented
+Install [Ollama](https://ollama.com/download), quit any running Ollama server, and start it in local-only mode in one terminal. [Ollama local-only settings](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
 
 ```sh
-localai init
-localai add ~/Documents
-localai extract
-localai index
-localai status
-localai search "deployment checklist"
-localai ask "How do I roll back a deployment?"
-localai reindex
+OLLAMA_NO_CLOUD=1 ollama serve
 ```
 
-Later milestones add automatic folder monitoring, image and recording search, and hybrid keyword and semantic retrieval.
+In another terminal, download the default model and ask a question after running `extract` and `index`.
+
+```sh
+ollama pull qwen2.5:1.5b
+localai ask "How do I roll back a deployment?"
+```
+
+`ask` uses the same semantic retrieval, folder filter, and file-type filter as `search`. `--limit` sets the maximum number of passages to retrieve. Each claim includes bracketed references to the original file and its page, line, or spreadsheet row where available. When the model identifies conflicting evidence, the CLI flags the disagreement and lists the cited positions. If the passages don't support an answer, try a more specific question or use `search` to inspect what was retrieved.
+
+To use a different installed model or loopback port, edit `config.yaml` in your workspace. Omitted settings use these defaults.
+
+```yaml
+generation:
+  provider: ollama
+  model: qwen2.5:1.5b
+  port: 11434
+```
+
+Model downloads require a network connection. LocalAI sends answer requests to `127.0.0.1` and rejects cloud model tags and installed models that report a remote backend. Cloud generation would require explicit opt-in and is unavailable in this release.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| `localai` command is missing | Activate `.venv` in the current terminal and run `python -m pip install .` from the repository root. |
+| Workspace configuration is missing | Verify the path in `LOCALAI_WORKSPACE` or `--workspace`, then run `localai init` for that workspace. |
+| `search` returns no indexed matches | Run `localai list` and `localai status` in the active workspace. Check folder and file-type filters, then run `extract` and `index`. |
+| A file changed, disappeared, or failed extraction | Run `reindex`, `extract`, then `index`. Check `status` for the failing path. After correcting a transient error, use `reindex --retry-failed` to requeue it. |
+| The embedding model is missing from the cache | On the first indexing run, allow access to Hugging Face and leave `HF_HUB_OFFLINE` unset so LocalAI can fetch the pinned model into this workspace. |
+| Ollama is unreachable or the generation model is missing | Check that `ollama serve` is running on the configured loopback port. Run `ollama pull qwen2.5:1.5b` or pull the model specified in `config.yaml`. |
+
+The [MVP verification walkthrough](IMPLEMENTATION_PLAN.md#verification) uses synthetic documents and a disposable workspace so you can try the workflow without registering personal files.
+
+## Desktop app
+
+LocalAI Desktop uses React and Electron. Its installer includes the Python engine, and the app shares the CLI workspace at `~/.localai` by default. It uses your local Ollama server for answers. Start Ollama and pull the configured model using the [model setup instructions](#local-answers-with-ollama).
+
+Open the macOS DMG and drag **LocalAI** into Applications, run the Windows Setup executable, or make the Linux AppImage executable and open it. The macOS development build uses ad-hoc signing for local testing. The build instructions below produce an installer for the machine on which you run them.
+
+Choose **Workspace** to add and index folders, then ask a question in chat. Conversations stay on this device. Use the scope picker to search a single registered folder. Click a citation to preview the file in a right-hand pane while keeping the chat open. The pane supports PDF pages, DOCX text and tables, plain text, formatted Markdown, CSV rows, and XLSX sheets. Use **Open original file** for the full document in its native app. Use **Model settings** to change the Ollama model or loopback port. On Windows, set `$env:OLLAMA_NO_CLOUD = "1"` in PowerShell before running `ollama serve`.
+
+### Build an installer from source
+
+Install Node.js 22.12 or newer. From the repository root, activate the Python environment described above. Use a native Python environment for the target architecture. On Linux, install the CPU build of PyTorch before installing the project dependencies if you want a CPU-only installer.
+
+```sh
+python -m pip install -e '.[desktop-build]'
+cd desktop
+npm ci
+npm run dist
+```
+
+Find the installer in `desktop/release`. Build on macOS for DMG, Windows for NSIS Setup, and Linux for AppImage. The manual **Desktop installers** workflow builds each target on its native runner. [Electron Builder targets](https://www.electron.build/docs/cli/)
+
+For development, run `npm start` from `desktop` to compile and launch the frontend with the repository's Python environment. Set `LOCALAI_PYTHON` to use a different Python executable, or `LOCALAI_WORKSPACE` to open a different workspace.
+
+With Ollama running and `qwen2.5:1.5b` installed, run `npm run smoke` from `desktop` to verify chat with the synthetic travel documents in a disposable workspace. Set `LOCALAI_PACKAGED_APP` to a packaged executable to test the installer build. An optional `LOCALAI_SMOKE_MODEL_CACHE` can point to an existing workspace's `models` directory to reuse the embedding download.
+
+## Roadmap
+
+M6 adds a chat-first desktop experience for macOS, Windows, and Linux, with conversation history and clickable document citations. Later milestones add automatic folder monitoring, image and recording search, and hybrid keyword and semantic retrieval.
 
 ## Project documents
 

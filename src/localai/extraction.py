@@ -2,18 +2,17 @@
 
 import hashlib
 import json
-import os
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import BinaryIO, TextIO
 
 from localai import jobs
 from localai.extractors import PROCESSORS
-from localai.scanner import open_regular, open_root
+from localai.file_access import open_regular, open_root
 
 
 @dataclass(frozen=True)
@@ -31,18 +30,14 @@ class LeaseLost(Exception):
 
 def copy_snapshot(job: jobs.Job, target: BinaryIO, check_lease: Callable[[], None]) -> None:
     relative = job.relative_path
-    if relative.is_absolute() or ".." in relative.parts or not relative.name:
+    if relative.anchor or ".." in relative.parts or not relative.name:
         raise ValueError("Invalid registered file path.")
-    directory = open_root(job.folder / relative.parent)
     digest = hashlib.sha256()
-    try:
-        with open_regular(directory, relative.name) as source:
-            while chunk := source.read(1024 * 1024):
-                digest.update(chunk)
-                target.write(chunk)
-                check_lease()
-    finally:
-        os.close(directory)
+    with open_root(job.folder / relative.parent) as directory, open_regular(directory, relative.name) as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+            target.write(chunk)
+            check_lease()
     if digest.hexdigest() != job.content_hash:
         raise ValueError("File contents changed after discovery. Run localai reindex.")
     target.flush()
@@ -89,9 +84,11 @@ def extract_job(workspace: Path, job: jobs.Job) -> ExtractionResult:
     with TemporaryFile(mode="w+t", encoding="utf-8", dir=cache) as spool:
         count = 0
         try:
-            with NamedTemporaryFile(dir=cache, suffix=suffix) as snapshot:
-                copy_snapshot(job, snapshot, check_lease)
-                for block in PROCESSORS[suffix](Path(snapshot.name)):
+            with TemporaryDirectory(dir=cache) as directory:
+                snapshot = Path(directory) / f"source{suffix}"
+                with snapshot.open("wb") as target:
+                    copy_snapshot(job, target, check_lease)
+                for block in PROCESSORS[suffix](snapshot):
                     location = json.dumps(
                         {key: value for key, value in asdict(block.location).items() if value is not None},
                         ensure_ascii=False,

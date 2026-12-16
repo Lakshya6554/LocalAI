@@ -21,6 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10"]
+desktop-build = ["pyinstaller>=6.12,<7"]
 
 [project.scripts]
 localai = "localai.cli:app"

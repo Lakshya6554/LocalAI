@@ -3,21 +3,15 @@
 import hashlib
 import os
 import sqlite3
-import stat
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import BinaryIO
 
 from localai.extractors import PROCESSORS
+from localai.file_access import is_link, open_child, open_regular, open_root, stat_entry
 from localai.jobs import enqueue
 from localai.workspace import NODE_MODULE_DIRECTORIES, WorkspaceError, connect, is_node_module_path, load_config
-
-DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-
 
 @dataclass(frozen=True)
 class FileSnapshot:
@@ -27,7 +21,14 @@ class FileSnapshot:
 
     @property
     def identity(self) -> tuple[int, int, str]:
-        return self.metadata.st_dev, self.metadata.st_ino, self.content_hash
+        return sqlite_identity(self.metadata.st_dev), sqlite_identity(self.metadata.st_ino), self.content_hash
+
+
+def sqlite_identity(value: int) -> int:
+    if -(1 << 63) <= value < (1 << 63):
+        return value
+    # Some Windows file IDs are wider than SQLite's signed 64-bit integer.
+    return int.from_bytes(hashlib.blake2b(str(value).encode(), digest_size=8).digest(), "big", signed=True)
 
 
 @dataclass(frozen=True)
@@ -50,39 +51,11 @@ def load_exclusions(workspace: Path) -> tuple[str, ...]:
     return tuple(patterns)
 
 
-def open_root(folder: Path) -> int:
-    # Open each component relative to its parent so replacing an ancestor with a
-    # symlink cannot redirect a registered folder outside its canonical path.
-    descriptor = os.open(folder.anchor, DIRECTORY_FLAGS)
-    try:
-        for component in folder.parts[1:]:
-            child = os.open(component, DIRECTORY_FLAGS, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = child
-    except OSError:
-        os.close(descriptor)
-        raise
-    return descriptor
-
-
-@contextmanager
-def open_regular(directory: int, name: str) -> Iterator[BinaryIO]:
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    descriptor = os.open(name, flags, dir_fd=directory)
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError("Path is no longer a regular file.")
-        with os.fdopen(descriptor, "rb", closefd=False) as source:
-            yield source
-    finally:
-        os.close(descriptor)
-
-
-def read_file(directory: int, path: Path) -> FileSnapshot:
+def read_file(directory: int | Path, path: Path) -> FileSnapshot:
     with open_regular(directory, path.name) as source:
-        before = os.fstat(source.fileno())
+        before = stat_entry(directory, path.name) if isinstance(directory, Path) else os.fstat(source.fileno())
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-        after = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        after = stat_entry(directory, path.name)
         if file_signature(before) != file_signature(after):
             raise OSError("File changed during the scan. Reindex to try again.")
     return FileSnapshot(path, after, digest)
@@ -114,7 +87,7 @@ def discover(
     if is_node_module_path(folder):
         return files, errors
 
-    def walk(directory: int, relative: Path) -> None:
+    def walk(directory: int | Path, relative: Path) -> None:
         try:
             with os.scandir(directory) as entries:
                 for entry in entries:
@@ -122,7 +95,7 @@ def discover(
                     try:
                         if (
                             entry.name.lower() in NODE_MODULE_DIRECTORIES
-                            or entry.is_symlink()
+                            or is_link(entry)
                             or folder / path == workspace
                         ):
                             continue
@@ -130,11 +103,8 @@ def discover(
                         if is_excluded(path, is_directory, patterns):
                             continue
                         if is_directory:
-                            child = os.open(entry.name, DIRECTORY_FLAGS, dir_fd=directory)
-                            try:
+                            with open_child(directory, entry.name) as child:
                                 walk(child, path)
-                            finally:
-                                os.close(child)
                         elif (
                             path.suffix.lower() in PROCESSORS
                             and entry.is_file(follow_symlinks=False)
@@ -146,14 +116,10 @@ def discover(
             errors[relative] = str(error)
 
     try:
-        root = open_root(folder)
+        with open_root(folder) as root:
+            walk(root, Path("."))
     except OSError as error:
         errors[Path(".")] = str(error)
-    else:
-        try:
-            walk(root, Path("."))
-        finally:
-            os.close(root)
     return files, errors
 
 

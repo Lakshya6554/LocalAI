@@ -2,9 +2,9 @@
 
 [Implementation plan](IMPLEMENTATION_PLAN.md) · [Product requirements](PRD_Doc.md)
 
-- **Current milestone** M5 — Grounded answers and MVP
-- **Next task** M5.1 — Connect `ask` to semantic retrieval and a configurable local generation provider
-- **Progress** 4 of 10 core milestone gates passed
+- **Current milestone** M6 — Desktop app
+- **Next task** M6.1 — Verify macOS launch from Applications, then build and verify the Windows and Linux installers
+- **Progress** 5 of 11 milestone gates passed
 
 Check off tasks when their behavior has been verified. When passing a milestone gate, add the test command, result, or other evidence below it and update the progress above. Keep any blocker with the affected task.
 
@@ -49,44 +49,62 @@ M4 uses on-disk Qdrant local mode and the Sentence Transformers model `sentence-
 
 ## M5 — Grounded answers and MVP
 
-- [ ] **M5.1** Implement `ask` with query analysis, shared retrieval, bounded context, and a configurable generation provider. Document and verify a local provider, plus explicit consent for any cloud processing.
-- [ ] **M5.2** Resolve citations to original file locations and handle multi-file questions, conflicting passages, and insufficient evidence. Test that instructions embedded in documents cannot trigger actions or alter the application's trust boundaries.
-- [ ] **M5.3** Document installation and the MVP CLI workflow, including model setup and basic troubleshooting. Build and verify the fixture corpus.
-- [ ] **M5 gate** Run the [MVP verification walkthrough](IMPLEMENTATION_PLAN.md#verification) from a fresh workspace.
+- [x] **M5.1** Implement `ask` with query analysis, shared retrieval, bounded context, and a configurable generation provider. Document and verify a local provider, plus explicit consent for any cloud processing.
+- [x] **M5.2** Resolve citations to original file locations and handle multi-file questions, conflicting passages, and insufficient evidence. Test that instructions embedded in documents cannot trigger actions or alter the application's trust boundaries.
+- [x] **M5.3** Document installation and the MVP CLI workflow, including model setup and basic troubleshooting. Build and verify the fixture corpus.
+- [x] **M5 gate** Run the [MVP verification walkthrough](IMPLEMENTATION_PLAN.md#verification) from a fresh workspace.
 
-## M6 — Background monitoring
+M5.1 uses local Ollama with `qwen2.5:1.5b` by default. Cloud generation is unavailable and would require explicit opt-in. On macOS with Python 3.13.9 and Ollama 0.40.22, the installed CLI answered a reimbursement question from a synthetic policy, cited the correct line, and reported insufficient evidence for an unrelated question. The automated suite passed 23 tests and verified bounded context, shared retrieval filters, and rejection of remote model aliases before sending passages.
 
-- [ ] **M6.1** Add native Watchdog monitoring and `daemon start`, `stop`, and `status`. Surface daemon health in `localai status`.
-- [ ] **M6.2** Debounce events and route creates, edits, renames, moves, and deletions through the existing queue and index lifecycle.
-- [ ] **M6.3** Reconcile periodically and at daemon startup to recover from missed events and interrupted jobs.
-- [ ] **M6 gate** Verify every event type, downtime recovery, and usable search during background indexing.
+M5.2 builds each citation from a validated passage ID and reviews drafts against the question and retrieved evidence. The installed CLI with the same local model combined facts from two files, displayed the original line for each of two conflicting deadlines, and reported insufficient evidence for an unrelated question. The automated suite passed 24 tests, including rejection of a tool request simulated in response to document instructions and preservation of the source file and workspace configuration.
 
-## M7 — Image intelligence
+M5.3 and M5 gate verification on macOS with Python 3.13.9 and Ollama 0.40.22. A fresh wheel install used the existing runtime dependencies and cached embedding and generation models. In a fresh workspace, the documented walkthrough verified all six formats and their source locations, a two-file answer, insufficient evidence, edit and deletion reconciliation, confirmed registration removal with the copied source file preserved, and a malformed CSV isolated from a valid file in the same batch. The automated suite passed 24 tests.
 
-- [ ] **M7.1** Add OCR for PNG, JPG, JPEG, and WEBP. Reuse it for scanned PDFs with page references.
-- [ ] **M7.2** Add image captions and visual embeddings. Use a shared model space for cross-modal similarity where supported.
-- [ ] **M7 gate** Find an image by visible text and by description. Verify the original image path and scanned PDF page citations.
+## M6 — Desktop app
 
-## M8 — Video and audio intelligence
+- [ ] **M6.1** Build and verify installable desktop packages for macOS, Windows, and Linux. Connect folder selection, index status, and local model settings to the existing services.
+- [ ] **M6.2** Design a modern chat-first interface with a conversation sidebar, a multiline composer, streaming responses, and stop and retry controls. Preserve conversations locally and support keyboard navigation.
+- [ ] **M6.3** Show clickable citations with passage previews and a way to open the original file. Let users limit a chat to selected folders and show actionable indexing and model errors.
+- [ ] **M6 gate** On macOS, Windows, and Linux, start with a fresh desktop workspace, register and index a folder, ask a question and a follow-up, open a cited file, then restart and reopen the conversation.
 
-- [ ] **M8.1** Use FFmpeg and a Whisper-compatible model to extract and transcribe audio, with timestamped segments for audio and video.
-- [ ] **M8.2** Sample representative video frames, generate descriptions or visual embeddings, and retain frame timestamps.
-- [ ] **M8 gate** Find a spoken passage and a visual scene and verify that each result points to the expected file and timestamp.
+The M6 desktop app now uses React and Electron with a bundled Python engine. The Apple Silicon DMG passed checksum verification. Its packaged app passed the live macOS walkthrough for folder selection, indexing, an Ollama answer, a citation preview, and reopening a conversation after restart. All 26 Python tests passed. The native build workflow defines Windows NSIS and Linux AppImage targets. The new Windows and Linux packages remain to be built and verified.
 
-## M9 — Hybrid retrieval and evaluation
+The macOS packaged walkthrough verified that opening a citation narrows the chat and opens the file in a right-hand pane, and that closing the pane restores the chat width. The walkthrough also exercised PDF page navigation, DOCX text, TXT, formatted Markdown, CSV rows, and XLSX sheets. The updated DMG passed checksum verification and all 33 Python tests passed.
 
-- [ ] **M9.1** Choose and implement keyword search. Add result fusion and reranking to the shared retrieval path.
-- [ ] **M9.2** Label representative questions and expected sources and run repeatable keyword-only, vector-only, hybrid, and reranked comparisons.
-- [ ] **M9 gate** Publish the metrics in the [verification plan](IMPLEMENTATION_PLAN.md#verification) and use the results to justify the default retrieval strategy.
+A later macOS startup report revealed that the older copy in Applications failed bundle signature verification. The build now requests ad-hoc signing for local macOS use, and relaunching through Electron's single-instance handler can reopen a closed window. Verification of the rebuilt signature and launch from Applications remains open.
 
-## M10 — Hardening and release
+## M7 — Background monitoring
 
-- [ ] **M10.1** Add reproducible Docker development setup, structured logging, and actionable errors. Keep the daemon on the host.
-- [ ] **M10.2** Run the automated CLI suite and review restart recovery, partial index failures, filesystem boundaries, model prompts, credentials, and cloud consent. Benchmark and address release-blocking bottlenecks.
-- [ ] **M10.3** Finalize installation, supported platform, configuration, privacy, and troubleshooting documentation.
-- [ ] **M10 gate** Verify the documented install from a clean environment and record the outcome of the core workflow and recovery tests.
+- [ ] **M7.1** Add native Watchdog monitoring and `daemon start`, `stop`, and `status`. Surface daemon health in `localai status`.
+- [ ] **M7.2** Debounce events and route creates, edits, renames, moves, and deletions through the existing queue and index lifecycle.
+- [ ] **M7.3** Reconcile periodically and at daemon startup to recover from missed events and interrupted jobs.
+- [ ] **M7 gate** Verify every event type, downtime recovery, and usable search during background indexing.
+
+## M8 — Image intelligence
+
+- [ ] **M8.1** Add OCR for PNG, JPG, JPEG, and WEBP. Reuse it for scanned PDFs with page references.
+- [ ] **M8.2** Add image captions and visual embeddings. Use a shared model space for cross-modal similarity where supported.
+- [ ] **M8 gate** Find an image by visible text and by description. Verify the original image path and scanned PDF page citations.
+
+## M9 — Video and audio intelligence
+
+- [ ] **M9.1** Use FFmpeg and a Whisper-compatible model to extract and transcribe audio, with timestamped segments for audio and video.
+- [ ] **M9.2** Sample representative video frames, generate descriptions or visual embeddings, and retain frame timestamps.
+- [ ] **M9 gate** Find a spoken passage and a visual scene and verify that each result points to the expected file and timestamp.
+
+## M10 — Hybrid retrieval and evaluation
+
+- [ ] **M10.1** Choose and implement keyword search. Add result fusion and reranking to the shared retrieval path.
+- [ ] **M10.2** Label representative questions and expected sources and run repeatable keyword-only, vector-only, hybrid, and reranked comparisons.
+- [ ] **M10 gate** Publish the metrics in the [verification plan](IMPLEMENTATION_PLAN.md#verification) and use the results to justify the default retrieval strategy.
+
+## M11 — Hardening and release
+
+- [ ] **M11.1** Add reproducible Docker development setup, structured logging, and actionable errors. Keep the daemon on the host.
+- [ ] **M11.2** Run the automated CLI suite and review restart recovery, partial index failures, filesystem boundaries, model prompts, credentials, and cloud consent. Benchmark and address release-blocking bottlenecks.
+- [ ] **M11.3** Finalize installation, supported platform, configuration, privacy, and troubleshooting documentation.
+- [ ] **M11 gate** Verify the documented install from a clean environment and record the outcome of the core workflow and recovery tests.
 
 ## Future backlog
 
-- [ ] Build a desktop UI over the existing workspace, indexing, and query interfaces after the CLI is stable.
 - [ ] Evaluate optional Gmail, Outlook, and cloud document modules. Require explicit connection and authorization before indexing account content.
