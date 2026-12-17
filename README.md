@@ -130,7 +130,9 @@ The [MVP verification walkthrough](IMPLEMENTATION_PLAN.md#verification) uses syn
 
 ## Desktop app
 
-LocalAI Desktop uses React and Electron. Its installer includes the Python engine, and the app shares the CLI workspace at `~/.localai` by default. It uses your local Ollama server for answers. Start Ollama and pull the configured model using the [model setup instructions](#local-answers-with-ollama).
+LocalAI Desktop uses React and Electron. Its installer includes the Python engine, and the app shares the CLI workspace at `~/.localai` by default. On first launch, the setup checklist checks available storage, looks for Ollama and cached models, and recommends a chat model. Use **Download all and set up** or complete the checklist one item at a time. **Open workspace** becomes available after both models load. If a download is interrupted, retry it from the checklist.
+
+The checklist can install a checksum-verified Ollama runtime in the workspace on Apple Silicon macOS and x64 or Arm64 Windows and Linux. It also supports a running local Ollama service or a supported Ollama installation that it can find on the system. [Ollama release downloads](https://github.com/ollama/ollama/releases/tag/v0.40.22)
 
 Open the macOS DMG and drag **LocalAI** into Applications, run the Windows Setup executable, or make the Linux AppImage executable and open it. The macOS development build uses ad-hoc signing for local testing. The build instructions below produce an installer for the machine on which you run them.
 
@@ -184,7 +186,7 @@ Find the installer in `desktop/release`. Build on macOS for DMG, Windows for NSI
 
 For development, run `npm start` from `desktop` to compile and launch the frontend with the repository's Python environment. Set `LOCALAI_PYTHON` to use a different Python executable, or `LOCALAI_WORKSPACE` to open a different workspace.
 
-With Ollama running and `qwen2.5:1.5b` installed, run `npm run smoke` from `desktop` to verify chat with the synthetic travel documents in a disposable workspace. Set `LOCALAI_PACKAGED_APP` to a packaged executable to test the installer build. An optional `LOCALAI_SMOKE_MODEL_CACHE` can point to an existing workspace's `models` directory to reuse the embedding download.
+With Ollama running and `qwen2.5:1.5b` installed, run `npm run smoke` from `desktop` to verify chat with the synthetic travel documents in a disposable workspace. Set `LOCALAI_PACKAGED_APP` to a packaged executable to test the installer build. An optional `LOCALAI_SMOKE_MODEL_CACHE` can point to an existing workspace's `models` directory to reuse the embedding download. Use `npm run smoke -- --setup-only --verify-recovery` to start with empty model caches and verify that a chat download can be cancelled and retried. With no Ollama installation detected, this also downloads and installs the runtime.
 
 ## Roadmap
 

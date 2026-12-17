@@ -6,6 +6,7 @@ import {
   RefreshCw, Search, Settings2, Square, X,
 } from 'lucide-react';
 import SourcePreview from './source-preview.jsx';
+import FirstLaunch from './first-launch.jsx';
 import { chatContext, MAX_FILES } from './chat-context.js';
 import api from './http-api.js';
 import './styles.css';
@@ -364,4 +365,6 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(
+  <FirstLaunch brand={<Brand />}><App /></FirstLaunch>,
+);

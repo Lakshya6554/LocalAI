@@ -9,7 +9,7 @@ from contextlib import redirect_stdout
 from dataclasses import asdict
 from pathlib import Path
 
-from localai import answers, conversation, extraction, generation, indexing, jobs, preview, retrieval, scanner, workspace
+from localai import answers, conversation, embeddings, extraction, generation, indexing, jobs, preview, retrieval, scanner, workspace
 from localai.extractors import PROCESSORS
 from localai.status import Status, read_status
 
@@ -74,6 +74,27 @@ def source_path(root: Path, path: Path) -> Path:
 
 def dispatch(root: Path, request: dict) -> dict:
     action = request["action"]
+    if action == "setup-info":
+        if not (root / "metadata.db").is_file() or not (root / "config.yaml").is_file():
+            workspace.initialize(root)
+        settings = embeddings.settings_for(root)
+        provider = generation.provider_for(root)
+        config = workspace.load_config(root)
+        repo = "models--" + settings.model.replace("/", "--")
+        cache = root / "models" / repo
+        return {
+            "provider": asdict(provider),
+            "customChat": "model" in config.get("generation", {}),
+            "searchModel": settings.model,
+            "defaultSearch": settings.model == embeddings.DEFAULT_MODEL and settings.revision == embeddings.DEFAULT_REVISION,
+            "searchCached": (cache / "snapshots" / settings.revision).is_dir(),
+            "searchBlobs": str(cache / "blobs"),
+        }
+    if action == "setup-search":
+        embedder = embeddings.Embedder(root, embeddings.settings_for(root), local_only=request.get("localOnly") is True)
+        if len(embedder.encode(["LocalAI search readiness"])[0]) != embedder.dimensions:
+            raise workspace.WorkspaceError("The search model returned an unexpected vector size.")
+        return {"ready": True}
     if action == "ask":
         scope = (
             {"folders": tuple(Path(path) for path in request["folders"])} if "folders" in request

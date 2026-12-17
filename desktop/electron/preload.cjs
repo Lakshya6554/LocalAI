@@ -11,6 +11,9 @@ async function invoke(channel, input) {
 
 contextBridge.exposeInMainWorld('localAI', {
   platform: process.platform,
+  setupStatus: () => invoke('setup:status'),
+  runSetup: (action) => invoke('setup:run', action),
+  cancelSetup: () => invoke('setup:cancel'),
   status: () => invoke('workspace:status'),
   index: () => invoke('workspace:index'),
   addFolder: (path) => invoke('workspace:add', path),

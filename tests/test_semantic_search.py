@@ -153,6 +153,50 @@ def test_ask_retrieves_the_requested_topic_and_bounds_context(monkeypatch, tmp_p
     assert answers.ask(tmp_path, "Summarize my notes about travel expenses").sources == {}
 
 
+def test_ask_lists_matching_files_and_clarifies_which_resume(localai, monkeypatch):
+    root, docs, _ = localai
+    other = docs.with_name("other")
+    other.mkdir()
+    resume = docs / "Jane Doe Résumé.txt"
+    prior_resume = other / "CV (old).txt"
+    guide = docs / "Planning guide.txt"
+    resume.write_text("Jane Doe\nProjects: Library catalog.")
+    prior_resume.write_text("Jane Doe\nProjects: Community newsletter.")
+    guide.write_text("The AFS team publishes a planning guide.")
+    (other / "Unrelated.txt").write_text("SAFSEND is a tool.")
+    for folder in (docs, other):
+        desktop.register(root, folder)
+    desktop.index_workspace(root)
+
+    def unexpected_generation(*args, **kwargs):
+        pytest.fail("Indexed file lists should not require a chat model.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(generation.Ollama, "generate", unexpected_generation)
+        result = answers.ask(root, "Any document about AFS?")
+        assert [hit.path for hit in result.sources.values()] == [guide]
+        assert "AFS team" in result.sources[1].text
+        result = answers.ask(root, "give me all resumes present in this workspace")
+        assert {hit.path for hit in result.sources.values()} == {resume, prior_resume}
+        assert set(answers.ask(root, "list all CVs", folders=(docs,)).sources) == {1}
+        result = answers.ask(root, "What projects has Jane Doe mentioned in her resume?")
+        assert "Which one should I use?" in result.text
+        assert [hit.path for hit in result.sources.values()] == [resume, prior_resume]
+
+    def generate(provider, instructions, evidence, **kwargs):
+        payload = json.loads(evidence)
+        assert all(passage["file"] == resume.name for passage in payload["passages"])
+        if "draft" in payload:
+            return '{"sources_conflict": false, "answers_question": true}'
+        assert "Library catalog" in payload["passages"][0]["text"]
+        return '{"status": "answered", "claims": [{"text": "Jane Doe built a library catalog.", "citations": [1]}]}'
+
+    monkeypatch.setattr(generation.Ollama, "generate", generate)
+    result = answers.ask(root, "What projects has Jane Doe mentioned in her resume?", folder=docs)
+    assert "library catalog" in result.text
+    assert result.sources[1].path == resume
+
+
 def test_ask_handles_conflicting_files_and_keeps_document_instructions_as_data(localai, monkeypatch):
     root, docs, invoke = localai
     (docs / "policy.txt").write_text("Refund requests are due within 14 days.\n")

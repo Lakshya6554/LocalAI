@@ -37,7 +37,7 @@ def settings_for(workspace: Path) -> EmbeddingSettings:
 
 
 class Embedder:
-    def __init__(self, workspace: Path, settings: EmbeddingSettings) -> None:
+    def __init__(self, workspace: Path, settings: EmbeddingSettings, *, local_only: bool = False) -> None:
         from sentence_transformers import SentenceTransformer
 
         try:
@@ -48,6 +48,7 @@ class Embedder:
                 device="cpu",
                 token=False,
                 trust_remote_code=False,
+                local_files_only=local_only,
                 model_kwargs={"use_safetensors": True},
             )
         except (OSError, ValueError, RuntimeError) as error:

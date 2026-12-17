@@ -53,7 +53,7 @@ jobs:
           trap 'hdiutil detach "$mount_point"' EXIT
           ditto "$mount_point/LocalAI.app" "$RUNNER_TEMP/LocalAI.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/LocalAI.app"
-          LOCALAI_PACKAGED_APP="$RUNNER_TEMP/LocalAI.app/Contents/MacOS/LocalAI" npm run smoke -- --workspace-only
+          LOCALAI_PACKAGED_APP="$RUNNER_TEMP/LocalAI.app/Contents/MacOS/LocalAI" npm run smoke -- --verify-recovery
       - name: Verify Windows Setup
         if: runner.os == 'Windows'
         working-directory: desktop
@@ -64,7 +64,7 @@ jobs:
           $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "LocalAI Setup exited with code $($setup.ExitCode)." }
           $env:LOCALAI_PACKAGED_APP = Join-Path $installDir 'LocalAI.exe'
-          npm run smoke -- --workspace-only
+          npm run smoke -- --verify-recovery
       - name: Verify Linux AppImage
         if: runner.os == 'Linux'
         working-directory: desktop
@@ -72,9 +72,35 @@ jobs:
         run: |
           image=(release/*.AppImage)
           chmod +x "${image[0]}"
-          APPIMAGE_EXTRACT_AND_RUN=1 LOCALAI_PACKAGED_APP="$PWD/${image[0]}" xvfb-run -a npm run smoke -- --workspace-only
+          APPIMAGE_EXTRACT_AND_RUN=1 LOCALAI_PACKAGED_APP="$PWD/${image[0]}" xvfb-run -a npm run smoke -- --verify-recovery
       - uses: actions/upload-artifact@v4
         with:
           name: LocalAI-${{ matrix.platform }}-${{ runner.arch }}
           path: ${{ matrix.artifact }}
           if-no-files-found: error
+
+  compose:
+    name: Compose browser walkthrough
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - working-directory: desktop
+        run: npm ci
+      - working-directory: desktop
+        run: npm run build
+      - name: Start Compose with the fixture folder
+        run: docker compose up -d --build --wait --wait-timeout 900
+      - name: Verify indexing, chat, and original-file download
+        working-directory: desktop
+        run: xvfb-run -a npm run smoke:shared
+        env:
+          LOCALAI_SMOKE_CHROME: /usr/bin/google-chrome
+      - if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down --volumes
