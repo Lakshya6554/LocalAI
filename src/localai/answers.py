@@ -2,17 +2,19 @@
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-from localai import conversation, generation, references, retrieval
+from localai import conversation, document_lookup, generation, references, retrieval
 from localai.workspace import WorkspaceError
 
 MAX_QUESTION_BYTES = 2000
 MAX_CONTEXT_BYTES = 5000
 MAX_CONVERSATION_BYTES = 2200
 MAX_PASSAGE_CHARS = 1200
+MAX_FILE_RESULTS = 50
 INSUFFICIENT = "I couldn't find enough evidence in the indexed passages to answer."
 TOPIC_REQUEST = re.compile(
     r"(?:find|summari[sz]e) (?:my |the )?(?:notes|documents|files) (?:about|on) (.+)",
@@ -198,6 +200,20 @@ def review_answer(
     return True, verdict["sources_conflict"]
 
 
+def file_list(heading: str, hits: list[retrieval.SearchHit]) -> Answer:
+    lines = [heading.replace("[", "［").replace("]", "］")]
+    sources = {}
+    basenames = Counter(hit.path.name.casefold() for hit in hits)
+    for number, hit in enumerate(hits[:MAX_FILE_RESULTS], 1):
+        label = str(hit.path) if basenames[hit.path.name.casefold()] > 1 else hit.path.name
+        name = " ".join(label.split()).replace("[", "［").replace("]", "］")
+        lines.append(f"• {name} [{number}]")
+        sources[number] = hit
+    if len(hits) > MAX_FILE_RESULTS:
+        lines.append(f"Showing {MAX_FILE_RESULTS} of {len(hits)} matches. Narrow your search to see more.")
+    return Answer("\n".join(lines), sources)
+
+
 def ask(
     workspace: Path,
     question: str,
@@ -219,6 +235,39 @@ def ask(
 
     explicit = references.explicit_names(reference_text)
     reference_paths = context.selected_files if context and not explicit else ()
+    inferred_resume = None
+    lookup = document_lookup.parse(question) if not explicit and not reference_paths else None
+    if lookup:
+        files = document_lookup.filenames(workspace, lookup, folder=folder, folders=folders, file_type=file_type)
+        if lookup.kind == "resumes":
+            return file_list(
+                f"I found {len(files)} indexed {'file' if len(files) == 1 else 'files'} "
+                "with résumé, CV, or curriculum vitae in the filename."
+                if files else "I found no indexed files with résumé, CV, or curriculum vitae in the filename.",
+                files,
+            )
+        if lookup.kind == "topic" and files:
+            return file_list(f'Indexed files matching “{lookup.term}”', files)
+        if lookup.kind == "owner":
+            if len(files) > 1:
+                return file_list(
+                    f'I found {len(files)} résumé files matching “{lookup.term}”. Which one should I use? '
+                    "Open a citation and choose Use in chat, or ask again with the filename.",
+                    files,
+                )
+            if not files:
+                return Answer(
+                    f'I could not identify an indexed résumé for “{lookup.term}”. Name the file or select it from a citation.',
+                    {},
+                )
+            inferred_resume = files[0]
+            reference_paths = (str(inferred_resume.path),)
+
+    insufficient = (
+        file_list("I found this résumé, but could not verify the projects from its indexed passages.", [inferred_resume])
+        if inferred_resume else Answer(INSUFFICIENT, {})
+    )
+
     file_reference = conversation.FILE_REFERENCE.search(question)
     if file_reference and not explicit:
         if context:
@@ -284,7 +333,7 @@ def ask(
     if named_paths - documents.keys():
         raise WorkspaceError("The named files exceed the answer context. Ask about fewer files at a time.")
     if not passages:
-        return Answer(INSUFFICIENT, {})
+        return insufficient
 
     encoded_passages = f'[{",".join(passages)}]'
     context_field = f', "conversation": {encoded_context}' if encoded_context else ""
@@ -299,12 +348,12 @@ def ask(
     response = provider.generate(instructions, evidence, response_schema=schema)
     answer = render_answer(response, sources, minimum_claims)
     if not answer.sources:
-        return answer
+        return insufficient
 
     review_options = {"named": bool(named_paths), "contextual": bool(encoded_context)}
     supported, conflicting = review_answer(provider, evidence_fields, answer.text, **review_options)
     if not supported:
-        return Answer(INSUFFICIENT, {})
+        return insufficient
     if AGREEMENT_QUESTION.search(question):
         comparison = compare_matching_durations(answer.sources, passages)
         if comparison is not None:

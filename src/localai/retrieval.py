@@ -22,6 +22,22 @@ class SearchHit:
     reference: str | None = None
 
 
+def search_scope(connection, folder: Path | None, folders: tuple[Path, ...], file_type: str | None):
+    selected = (folder,) if folder is not None else folders
+    roots = {path.expanduser().resolve() for path in selected}
+    if roots:
+        registered = {Path(row["path"]) for row in connection.execute("SELECT path FROM folders")}
+        missing = min(roots - registered, default=None)
+        if missing is not None:
+            raise WorkspaceError(f"Folder is not registered: {missing}")
+    processor = None
+    if file_type is not None:
+        processor = PROCESSORS.get("." + file_type.lower().lstrip("."))
+        if processor is None:
+            raise WorkspaceError(f"Unsupported file type: {file_type}")
+    return roots, processor
+
+
 def search(
     workspace: Path,
     query: str,
@@ -37,23 +53,11 @@ def search(
         raise WorkspaceError("Enter a nonempty search query.")
     if not 1 <= limit <= 100:
         raise WorkspaceError("Search limit must be between 1 and 100.")
-    selected = (folder,) if folder is not None else folders
-    roots = {path.expanduser().resolve() for path in selected}
-    processor = None
-    if file_type is not None:
-        processor = PROCESSORS.get("." + file_type.lower().lstrip("."))
-        if processor is None:
-            raise WorkspaceError(f"Unsupported file type: {file_type}")
-
     settings = settings_for(workspace)
     explicit = references.explicit_names(query if reference_text is None else reference_text)
     names = explicit or reference_paths
     with connect(workspace) as connection, open_vectors(workspace) as client:
-        if roots:
-            registered = {Path(row["path"]) for row in connection.execute("SELECT path FROM folders")}
-            missing = min(roots - registered, default=None)
-            if missing is not None:
-                raise WorkspaceError(f"Folder is not registered: {missing}")
+        roots, processor = search_scope(connection, folder, folders, file_type)
         if names:
             connection.execute("BEGIN")
         named = references.resolve(connection, names, roots, settings.collection, processor)

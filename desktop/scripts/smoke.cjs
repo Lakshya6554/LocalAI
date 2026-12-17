@@ -224,7 +224,8 @@ async function smoke() {
     const opened = await app.evaluate(() => Promise.race([
       globalThis.localAISmokeOriginal, new Promise((resolve) => setTimeout(resolve, 15000)),
     ]));
-    assert.equal(opened, path.join(fs.realpathSync(folder), 'deadline.txt'));
+    assert.ok(opened, 'Open original file should hand Electron a path.');
+    assert.equal(fs.realpathSync.native(opened), fs.realpathSync.native(path.join(folder, 'deadline.txt')));
     const chatBounds = await page.getByRole('main').boundingBox();
     const previewBounds = await preview.boundingBox();
     assert.ok(chatBounds.width < fullWidth && previewBounds.x >= chatBounds.x + chatBounds.width);
