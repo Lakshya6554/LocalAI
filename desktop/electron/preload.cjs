@@ -2,7 +2,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 async function invoke(channel, input) {
   const response = await ipcRenderer.invoke(channel, input);
-  if (response.error) throw new Error(response.error);
+  if (response.error) {
+    if (channel === 'chat:ask' && response.action === 'model-settings') return { error: response.error, action: response.action };
+    throw new Error(response.error);
+  }
   return response.result;
 }
 
@@ -10,7 +13,7 @@ contextBridge.exposeInMainWorld('localAI', {
   platform: process.platform,
   status: () => invoke('workspace:status'),
   index: () => invoke('workspace:index'),
-  addFolder: () => invoke('workspace:add'),
+  addFolder: (path) => invoke('workspace:add', path),
   removeFolder: (folder) => invoke('workspace:remove', folder),
   saveSettings: (settings) => invoke('workspace:settings', settings),
   ask: (request) => invoke('chat:ask', request),

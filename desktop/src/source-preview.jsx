@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import { ArrowUpRight, ChevronLeft, ChevronRight, FileText, X } from 'lucide-react';
-
-const api = window.localAI;
+import api from './http-api.js';
 
 function FileGrid({ data }) {
   if (!data.rows.length) return <p className="preview-empty">There are no rows on this page.</p>;
@@ -47,7 +46,7 @@ function FilePreview({ data, name }) {
   }
 }
 
-export default function SourcePreview({ source, onClose, canDismiss }) {
+export default function SourcePreview({ source, onClose, canDismiss, selected, canSelect, onToggleFile, downloadOriginal }) {
   const [data, setData] = useState(null);
   const [request, setRequest] = useState({ page: null, sheet: null });
   const [loading, setLoading] = useState(true);
@@ -120,10 +119,14 @@ export default function SourcePreview({ source, onClose, canDismiss }) {
     </div>}
     <footer className="source-panel-footer">
       {openError && <p className="modal-alert" role="alert">{openError}</p>}
+      <button type="button" className="secondary" aria-pressed={selected} disabled={!selected && (!canSelect || !data)}
+        title={!canSelect && !selected ? 'Remove a selected file to add another.' : undefined} onClick={onToggleFile}>
+        {selected ? 'Remove from chat' : 'Use in chat'}
+      </button>
       <button type="button" className="secondary" onClick={() => {
         setOpenError('');
         api.openSource(source.path).catch((cause) => setOpenError(cause.message));
-      }}>Open original file <ArrowUpRight size={15} /></button>
+      }}>{downloadOriginal ? 'Download original file' : 'Open original file'} <ArrowUpRight size={15} /></button>
     </footer>
   </aside>;
 }

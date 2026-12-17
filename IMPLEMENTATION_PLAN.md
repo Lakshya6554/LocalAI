@@ -115,4 +115,4 @@ localai search "equipment" --folder "$fixture_run/corpus/failure" --type csv
 
 `status` should show one failed job for `malformed.csv`. The workshop query should still find cabinet `Kestrel-82` in `healthy.txt` at line 1. The malformed CSV should have no indexed matches, even for the row before the error.
 
-Keep the fixture corpus and labeled questions as a starting point for M10. Compare keyword, vector, hybrid, and reranked retrieval at the same cutoff. Report Precision@K, Recall@K, MRR, citation accuracy, groundedness, query latency, and indexing throughput with the dataset and test environment recorded.
+Use the [M6.4 retrieval baseline](docs/retrieval-baseline.md) and its labeled fixtures as a starting point for M10. Compare keyword, vector, hybrid, and reranked retrieval at the same cutoff. Report Precision@K, Recall@K, MRR, citation accuracy, groundedness, query latency, and indexing throughput with the dataset and test environment recorded.

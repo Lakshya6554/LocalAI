@@ -1,0 +1,53 @@
+services:
+  ollama:
+    image: ollama/ollama:0.40.22
+    environment:
+      OLLAMA_HOST: 127.0.0.1:11434
+      OLLAMA_NO_CLOUD: "1"
+    ports:
+      - "127.0.0.1:${LOCALAI_WEB_PORT:-8765}:8765"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  model-init:
+    image: ollama/ollama:0.40.22
+    network_mode: service:ollama
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["ollama show qwen2.5:1.5b >/dev/null 2>&1 || ollama pull qwen2.5:1.5b"]
+
+  backend:
+    build: .
+    init: true
+    network_mode: service:ollama
+    depends_on:
+      ollama:
+        condition: service_healthy
+        restart: true
+      model-init:
+        condition: service_completed_successfully
+    volumes:
+      - workspace:/workspace
+      - type: bind
+        source: ${LOCALAI_DOCUMENTS_DIR:-./tests/fixtures/mvp}
+        target: /documents
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/api/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+
+volumes:
+  workspace:
+  ollama-models:

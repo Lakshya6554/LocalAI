@@ -1,5 +1,6 @@
 const { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } = require('electron');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { existsSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -10,13 +11,50 @@ const defaultWorkspace = path.join(os.homedir(), '.localai');
 const workspaceArgument = process.argv.indexOf('--workspace');
 const workspace = (workspaceArgument > 0 && process.argv[workspaceArgument + 1]) ||
   process.env.LOCALAI_WORKSPACE || defaultWorkspace;
+const backend = backendOrigin(process.env.LOCALAI_BACKEND_URL);
 let mainWindow;
 let engineQueue = Promise.resolve();
 let activeAsk = null;
-let askPending = false;
 
 if (process.env.LOCALAI_PROFILE) {
   app.setPath('userData', path.resolve(process.env.LOCALAI_PROFILE));
+}
+
+function backendOrigin(value) {
+  if (!value) return null;
+  const url = new URL(value);
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+      url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('LOCALAI_BACKEND_URL must be a loopback HTTP origin, such as http://127.0.0.1:8765.');
+  }
+  return url.origin;
+}
+
+function engineResult(result) {
+  if (result.error) {
+    const error = new Error(result.error);
+    error.action = result.errorAction;
+    throw error;
+  }
+  return result;
+}
+
+async function remoteEngine(request, ask) {
+  if (ask?.cancelled) return { cancelled: true };
+  if (ask) ask.remoteId = randomUUID();
+  let response;
+  try {
+    response = await fetch(`${backend}/api/engine`, {
+      method: 'POST', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-LocalAI-Client': '1' },
+      body: JSON.stringify(ask ? { ...request, id: ask.remoteId } : request),
+    });
+  } catch {
+    throw new Error(`Could not reach LocalAI at ${backend}. Start the Compose stack and try again.`);
+  }
+  const result = engineResult(await response.json());
+  if (result.workspace) result.workspace = `${backend}${result.workspace}`;
+  return ask?.cancelled ? { cancelled: true } : result;
 }
 
 function engineCommand() {
@@ -29,8 +67,10 @@ function engineCommand() {
   return [python, ['-m', 'localai.desktop'], path.join(project, 'src')];
 }
 
-function runEngine(request) {
+function runEngine(request, ask) {
+  if (backend) return remoteEngine(request, ask);
   return new Promise((resolve, reject) => {
+    if (ask?.cancelled) return resolve({ cancelled: true });
     const [program, args, sourcePath] = engineCommand();
     const environment = { ...process.env, PYTHONUTF8: '1', HF_HUB_DISABLE_TELEMETRY: '1' };
     if (sourcePath) environment.PYTHONPATH = [sourcePath, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
@@ -38,8 +78,7 @@ function runEngine(request) {
       env: environment,
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
-    const asking = request.action === 'ask';
-    if (asking) activeAsk = child;
+    if (ask) ask.child = child;
     let output = '';
     let diagnostics = '';
     let tooLarge = false;
@@ -56,23 +95,23 @@ function runEngine(request) {
     });
     child.stdin.on('error', () => {});
     child.once('error', (error) => reject(new Error(`Could not start the LocalAI engine. ${error.message}`)));
-    child.once('close', (code, signal) => {
-      if (activeAsk === child) activeAsk = null;
+    child.once('close', (code) => {
+      if (ask) ask.child = null;
+      if (ask?.cancelled) return resolve({ cancelled: true });
       if (tooLarge) return reject(new Error('LocalAI returned an oversized response.'));
-      if (signal && asking) return resolve({ cancelled: true });
       if (code !== 0) return reject(new Error(diagnostics.trim() || `The LocalAI engine exited with code ${code}.`));
       let result;
       try { result = JSON.parse(output); }
       catch { return reject(new Error('The LocalAI engine returned an unreadable response.')); }
-      if (result.error) return reject(new Error(result.error));
-      resolve(result);
+      try { resolve(engineResult(result)); }
+      catch (error) { reject(error); }
     });
     child.stdin.end(JSON.stringify(request));
   });
 }
 
-function enqueue(request) {
-  const result = engineQueue.then(() => runEngine(request));
+function enqueue(request, ask) {
+  const result = engineQueue.then(() => runEngine(request, ask));
   engineQueue = result.catch(() => {});
   return result;
 }
@@ -83,7 +122,7 @@ function handle(channel, callback) {
       return { error: 'Unexpected desktop window.' };
     }
     try { return { result: await callback(input) }; }
-    catch (error) { return { error: error.message || 'The desktop action failed.' }; }
+    catch (error) { return { error: error.message || 'The desktop action failed.', action: error.action }; }
   });
 }
 
@@ -96,7 +135,8 @@ function text(value, limit = 2048) {
 
 handle('workspace:status', () => enqueue({ action: 'status' }));
 handle('workspace:index', () => enqueue({ action: 'index' }));
-handle('workspace:add', async () => {
+handle('workspace:add', async (input) => {
+  if (backend) return enqueue({ action: 'register', path: text(input, 8192) });
   const selected = await dialog.showOpenDialog(mainWindow, {
     title: 'Add a folder to LocalAI', properties: ['openDirectory'],
   });
@@ -119,16 +159,30 @@ handle('workspace:settings', (input) => {
   return enqueue({ action: 'settings', model: text(input?.model, 160), port });
 });
 handle('chat:ask', (input) => {
-  if (askPending) throw new Error('Wait for the current answer before asking another question.');
+  if (activeAsk) throw new Error('Wait for the current answer before asking another question.');
+  if (input?.folders !== undefined && !Array.isArray(input.folders)) throw new Error('Invalid search folders.');
+  const context = input?.context;
+  if (context !== undefined && (!context || typeof context !== 'object' || Array.isArray(context) ||
+      Buffer.byteLength(JSON.stringify(context)) > 300 * 1024)) throw new Error('Invalid conversation context.');
   const request = {
     action: 'ask', question: text(input?.question),
-    folder: input?.folder ? text(input.folder, 8192) : null,
+    folders: input?.folders?.map((folder) => text(folder, 8192)) ?? (input?.folder ? [text(input.folder, 8192)] : []),
     history: Array.isArray(input?.history) ? input.history.slice(-2).map((item) => text(item)) : [],
+    context,
   };
-  askPending = true;
-  return enqueue(request).finally(() => { askPending = false; });
+  const ask = { cancelled: false, child: null };
+  activeAsk = ask;
+  return enqueue(request, ask).finally(() => { activeAsk = null; });
 });
-handle('chat:stop', () => Boolean(activeAsk?.kill()));
+async function stopAsk() {
+  if (!activeAsk) return false;
+  activeAsk.cancelled = true;
+  activeAsk.child?.kill();
+  if (activeAsk.remoteId) await remoteEngine({ action: 'stop', id: activeAsk.remoteId });
+  return true;
+}
+
+handle('chat:stop', stopAsk);
 handle('source:preview', (input) => runEngine({
   action: 'preview', path: text(input?.path, 8192),
   page: input?.page ?? null, sheet: input?.sheet ? text(input.sheet, 255) : null,
@@ -137,6 +191,10 @@ handle('source:preview', (input) => runEngine({
 }));
 handle('source:open', async (input) => {
   const source = await enqueue({ action: 'source', path: text(input, 8192) });
+  if (backend) {
+    await shell.openExternal(`${backend}/api/source?${new URLSearchParams({ path: source.path })}`);
+    return;
+  }
   const error = await shell.openPath(source.path);
   if (error) throw new Error(error);
 });
@@ -155,7 +213,7 @@ function createWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  window.on('closed', () => { mainWindow = null; });
+  window.on('closed', () => { stopAsk().catch(() => {}); mainWindow = null; });
   window.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 }
 
@@ -176,6 +234,6 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(showMainWindow);
   app.on('activate', () => { if (app.isReady()) showMainWindow(); });
   app.on('second-instance', () => { if (app.isReady()) showMainWindow(); });
-  app.on('before-quit', () => activeAsk?.kill());
+  app.on('before-quit', () => stopAsk().catch(() => {}));
   app.on('window-all-closed', () => { if (!isMac) app.quit(); });
 }

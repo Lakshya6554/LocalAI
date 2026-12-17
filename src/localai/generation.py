@@ -15,6 +15,10 @@ DEFAULT_PORT = 11434
 MAX_RESPONSE_BYTES = 1024 * 1024
 
 
+class ModelError(WorkspaceError):
+    """An Ollama runtime or model configuration error."""
+
+
 @dataclass(frozen=True)
 class Ollama:
     model: str
@@ -29,12 +33,12 @@ class Ollama:
                 connection.request("POST", route, json.dumps(payload), {"Content-Type": "application/json"})
             response = connection.getresponse()
             if response.status != 200:
-                raise WorkspaceError(f"Ollama returned HTTP {response.status} for {route}. Check the server logs.")
+                raise ModelError(f"Ollama returned HTTP {response.status} for {route}. Check the Ollama logs and model settings.")
             body = response.read(MAX_RESPONSE_BYTES + 1)
         except TimeoutError as error:
-            raise WorkspaceError("Ollama timed out while processing the request.") from error
+            raise ModelError("Ollama timed out. Try a shorter question or choose a smaller model in Model settings.") from error
         except (OSError, HTTPException) as error:
-            raise WorkspaceError(f"Could not reach local Ollama on port {self.port}. Start ollama serve.") from error
+            raise ModelError(f"Could not reach local Ollama on port {self.port}. Start ollama serve or check the loopback port in Model settings.") from error
         finally:
             connection.close()
 
@@ -55,10 +59,10 @@ class Ollama:
         for model in models:
             if isinstance(model, dict) and model.get("name") == self.model:
                 if model.get("remote_host") or model.get("remote_model"):
-                    raise WorkspaceError("Cloud generation requires explicit consent and is unavailable in this release.")
+                    raise ModelError("Choose a local model in Model settings. Cloud generation requires explicit consent and is unavailable in this release.")
                 break
         else:
-            raise WorkspaceError(f"Local model {self.model} is missing. Run ollama pull {self.model}.")
+            raise ModelError(f"Local model {self.model} is missing. Run ollama pull {self.model} or choose an installed model.")
 
         result = self.request("/api/chat", {
             "model": self.model,
@@ -85,7 +89,11 @@ class Ollama:
 
 
 def provider_for(workspace: Path) -> Ollama:
-    return provider_from_settings(load_config(workspace).get("generation", {}))
+    settings = load_config(workspace).get("generation", {})
+    try:
+        return provider_from_settings(settings)
+    except WorkspaceError as error:
+        raise ModelError(f"{error} Update the local model or port in Model settings.") from error
 
 
 def provider_from_settings(settings: dict) -> Ollama:

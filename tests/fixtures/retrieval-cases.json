@@ -1,0 +1,22 @@
+{
+  "documents": {
+    "vendor/Policy Notes.txt": "The vendor renewal approval code is Jade-47. Vendor renewal requests must be received within 22 days.\n",
+    "archive/Policy Notes.txt": "The archived vendor renewal approval code is Amber-91. Archived vendor renewal requests were due within 30 days.\n",
+    "pending/draft.txt": "The draft courier code is Cedar-88.\n",
+    "vendor/retired.txt": "The retired access label was Slate-18.\n"
+  },
+  "cases": [
+    {"id": "exact-name", "question": "What is the submission deadline in deadline.txt?", "facts": ["14 days"], "sources": {"travel/deadline.txt": "line 1"}},
+    {"id": "named-with-topic", "question": "What is the Acme travel reimbursement submission deadline in deadline.txt?", "facts": ["14 days"], "sources": {"travel/deadline.txt": "line 1"}},
+    {"id": "relative-name", "question": "What approval code is listed in \"vendor/Policy Notes.txt\"?", "facts": ["Jade[- ]47"], "sources": {"vendor/Policy Notes.txt": "line 1"}},
+    {"id": "duplicate-name", "question": "What approval code is listed in \"Policy Notes.txt\"?", "diagnostic": "matches multiple files"},
+    {"id": "missing-name", "question": "Is the approval code Jade-47 in nonexistent.txt?", "diagnostic": "No registered file"},
+    {"id": "deleted-file", "question": "What is the access label in retired.txt?", "diagnostic": "is missing or inaccessible"},
+    {"id": "pending-file", "question": "What is the courier code in draft.txt?", "diagnostic": "waiting to be indexed"},
+    {"id": "failed-extraction", "question": "Which expense was listed in malformed.csv?", "diagnostic": "Could not extract"},
+    {"id": "paraphrase-deadline", "question": "How much time do Acme employees have to claim back travel costs?", "facts": ["14 days"], "sources": {"travel/deadline.txt": "line 1"}},
+    {"id": "paraphrase-location", "question": "Where can I find the materials for the lighthouse workshop?", "facts": ["Kestrel[- ]82"], "sources": {"failure/healthy.txt": "line 1"}},
+    {"id": "multi-file-paraphrase", "question": "What is the Acme travel reimbursement submission deadline, and which portal should I use?", "facts": ["14 days", "Orchid"], "sources": {"travel/deadline.txt": "line 1", "travel/portal.md": "line 1"}},
+    {"id": "multi-file-named", "question": "What is the deadline in deadline.txt, and which portal does portal.md name?", "facts": ["14 days", "Orchid"], "sources": {"travel/deadline.txt": "line 1", "travel/portal.md": "line 1"}}
+  ]
+}

@@ -13,6 +13,7 @@
     "build": "vite build",
     "start": "npm run build && electron .",
     "smoke": "node scripts/smoke.cjs",
+    "smoke:shared": "node scripts/smoke-shared.cjs",
     "bundle:backend": "node scripts/bundle-backend.cjs",
     "dist": "npm run build && npm run bundle:backend && electron-builder --publish never"
   },

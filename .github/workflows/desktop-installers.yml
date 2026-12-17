@@ -41,6 +41,38 @@ jobs:
         run: npm run dist
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Verify macOS DMG
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        shell: bash
+        run: |
+          image=(release/*.dmg)
+          mount_point="$(mktemp -d)"
+          hdiutil verify "${image[0]}"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "${image[0]}"
+          trap 'hdiutil detach "$mount_point"' EXIT
+          ditto "$mount_point/LocalAI.app" "$RUNNER_TEMP/LocalAI.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/LocalAI.app"
+          LOCALAI_PACKAGED_APP="$RUNNER_TEMP/LocalAI.app/Contents/MacOS/LocalAI" npm run smoke -- --workspace-only
+      - name: Verify Windows Setup
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem release -Filter '*.exe'
+          $installDir = Join-Path $env:RUNNER_TEMP 'LocalAI'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "LocalAI Setup exited with code $($setup.ExitCode)." }
+          $env:LOCALAI_PACKAGED_APP = Join-Path $installDir 'LocalAI.exe'
+          npm run smoke -- --workspace-only
+      - name: Verify Linux AppImage
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        shell: bash
+        run: |
+          image=(release/*.AppImage)
+          chmod +x "${image[0]}"
+          APPIMAGE_EXTRACT_AND_RUN=1 LOCALAI_PACKAGED_APP="$PWD/${image[0]}" xvfb-run -a npm run smoke -- --workspace-only
       - uses: actions/upload-artifact@v4
         with:
           name: LocalAI-${{ matrix.platform }}-${{ runner.arch }}

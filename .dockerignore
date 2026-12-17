@@ -1,0 +1,12 @@
+**
+!pyproject.toml
+!src/
+!src/**
+!desktop/
+!desktop/index.html
+!desktop/package.json
+!desktop/package-lock.json
+!desktop/vite.config.js
+!desktop/src/
+!desktop/src/**
+**/__pycache__/

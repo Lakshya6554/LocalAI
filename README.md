@@ -134,9 +134,42 @@ LocalAI Desktop uses React and Electron. Its installer includes the Python engin
 
 Open the macOS DMG and drag **LocalAI** into Applications, run the Windows Setup executable, or make the Linux AppImage executable and open it. The macOS development build uses ad-hoc signing for local testing. The build instructions below produce an installer for the machine on which you run them.
 
-Choose **Workspace** to add and index folders, then ask a question in chat. Conversations stay on this device. Use the scope picker to search a single registered folder. Click a citation to preview the file in a right-hand pane while keeping the chat open. The pane supports PDF pages, DOCX text and tables, plain text, formatted Markdown, CSV rows, and XLSX sheets. Use **Open original file** for the full document in its native app. Use **Model settings** to change the Ollama model or loopback port. On Windows, set `$env:OLLAMA_NO_CLOUD = "1"` in PowerShell before running `ollama serve`.
+Choose **Workspace** to add and index folders, then ask a question in chat. Conversations and their search scopes stay on this device. Use the scope picker to select the folders a chat can search. Clear the selection and apply it to search all registered folders. Click a citation to preview the file in a right-hand pane while keeping the chat open. The pane supports PDF pages, DOCX text and tables, plain text, formatted Markdown, CSV rows, and XLSX sheets. Use **Open original file** for the full document in its native app. Use **Model settings** to change the Ollama model or loopback port. On Windows, set `$env:OLLAMA_NO_CLOUD = "1"` in PowerShell before running `ollama serve`.
 
-### Build an installer from source
+Name a file in your question to search its contents. Use its extension and quote names or paths with spaces, as in `What does "Policies/Travel Notes.pdf" say about refunds?` If a name matches multiple files, use one of the paths in the response or narrow the chat scope. The same reference syntax works in the CLI `search` and `ask` commands.
+
+In desktop chat, ask a follow-up such as “What is the deadline in that file?” to refer to the last cited file. Use **Use in chat** in a citation preview to keep specific files selected for later questions. The selections stay with the conversation after restart, and naming a different file applies to that question. Follow-ups search the current index for evidence. After editing a source, select **Index files** to pick up the changes.
+
+## Run with Docker Compose
+
+From the repository root, run `docker compose up -d --build`. The stack starts Ollama, installs `qwen2.5:1.5b` if needed, and prepares the pinned embedding model. Run `docker compose ps` to check the backend health, then open `http://127.0.0.1:8765`. The first run downloads the images and models. On macOS with Colima, allocate at least 4 GB of VM memory for indexing and chat.
+
+By default, the stack mounts the MVP fixture corpus. Set `LOCALAI_DOCUMENTS_DIR` to an absolute path on the host to use your files. The browser and connected desktop app can register the mounted directory or selected immediate subfolders from **Workspace**. The document mount is read-only. The `workspace` volume stores the SQLite workspace, Qdrant index, and embedding model cache. The `ollama-models` volume stores the Ollama models. `docker compose down` preserves both volumes.
+
+```sh
+LOCALAI_DOCUMENTS_DIR="$HOME/Documents" docker compose up -d --build
+```
+
+To connect Electron to the same workspace, close any running desktop instance and launch it with `LOCALAI_BACKEND_URL=http://127.0.0.1:8765`. For a development build, run `LOCALAI_BACKEND_URL=http://127.0.0.1:8765 npm start` from `desktop/`. Both clients share the registered folders, index, and model settings. Each client saves its own chat history locally. Citations open in the preview pane, and **Download original file** retrieves the mounted file from the backend. Set `LOCALAI_WEB_PORT` in Compose and update the URL if port 8765 is in use.
+
+The app publishes its interface on loopback and keeps Ollama inside the Compose network namespace. Use `docker compose exec ollama ollama pull MODEL` to install another local model. If startup is waiting on a model, check `docker compose logs model-init backend`. [Docker Compose startup order](https://docs.docker.com/compose/how-tos/startup-order)
+
+### macOS Ollama comparison
+
+One warm-up and three identical short requests used Ollama 0.40.22 and the same `qwen2.5:1.5b` model digest on Apple Silicon. Native Ollama used Metal. The Compose runtime used CPU in a Colima VM with two vCPUs and 4 GB of RAM. These timings measure Ollama generation directly and exclude retrieval, indexing, and browser rendering.
+
+| Runtime | Median response time | Median generation throughput | Generated tokens per response |
+| --- | ---: | ---: | ---: |
+| Native Ollama | 0.37 s | 73.35 tokens/s | 26 |
+| Ollama in Compose | 0.51 s | 45.72 tokens/s | 21 |
+
+```sh
+python tests/benchmark_ollama.py
+docker compose exec -T backend python - < tests/benchmark_ollama.py
+```
+
+## Build an installer from source
+
 
 Install Node.js 22.12 or newer. From the repository root, activate the Python environment described above. Use a native Python environment for the target architecture. On Linux, install the CPU build of PyTorch before installing the project dependencies if you want a CPU-only installer.
 

@@ -9,7 +9,7 @@ from contextlib import redirect_stdout
 from dataclasses import asdict
 from pathlib import Path
 
-from localai import answers, extraction, generation, indexing, jobs, preview, retrieval, scanner, workspace
+from localai import answers, conversation, extraction, generation, indexing, jobs, preview, retrieval, scanner, workspace
 from localai.extractors import PROCESSORS
 from localai.status import Status, read_status
 
@@ -26,7 +26,7 @@ def index_workspace(root: Path) -> tuple[str, ...]:
             break
     for result in indexing.index_pending(root):
         if result.error:
-            warnings.append(f"Indexing failed for {result.path}: {result.error}")
+            warnings.append(f"Indexing failed for {result.path}: {result.error}. Run Index files again after resolving the error.")
         elif result.skipped:
             warnings.append(f"{result.path} changed during indexing. Run Index files again.")
     return tuple(warnings)
@@ -60,19 +60,29 @@ def unregister(root: Path, folder: Path) -> None:
 
 
 def source_path(root: Path, path: Path) -> Path:
-    resolved = path.resolve(strict=True)
+    unavailable = "This source is no longer available in a registered folder. Restore the file or run Index files to refresh the workspace."
+    try:
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise workspace.WorkspaceError(unavailable) from error
     if resolved.suffix.lower() not in PROCESSORS or not resolved.is_file() or not any(
         resolved.is_relative_to(folder) for folder in workspace.registered_folders(root)
     ):
-        raise workspace.WorkspaceError("This source is no longer available in a registered folder.")
+        raise workspace.WorkspaceError(unavailable)
     return resolved
 
 
 def dispatch(root: Path, request: dict) -> dict:
     action = request["action"]
     if action == "ask":
-        folder = Path(request["folder"]) if request.get("folder") else None
-        answer = answers.ask(root, request["question"], folder=folder, history=tuple(request.get("history", [])))
+        scope = (
+            {"folders": tuple(Path(path) for path in request["folders"])} if "folders" in request
+            else {"folder": Path(request["folder"]) if request.get("folder") else None}
+        )
+        if isinstance(request.get("context"), dict):
+            answer = answers.ask(root, request["question"], context=conversation.Context.from_request(request["context"]), **scope)
+        else:
+            answer = answers.ask(root, request["question"], history=tuple(request.get("history", [])), **scope)
         return {
             "text": answer.text,
             "sources": [
@@ -124,15 +134,24 @@ def dispatch(root: Path, request: dict) -> dict:
     return {"workspace": str(root), "status": state_data, "provider": asdict(provider)}
 
 
+def respond(root: Path, request: dict) -> dict:
+    try:
+        return dispatch(root, request)
+    except generation.ModelError as error:
+        return {"error": str(error), "errorAction": "model-settings"}
+    except (workspace.WorkspaceError, OSError, RuntimeError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
+        return {"error": str(error) or type(error).__name__}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run one LocalAI desktop engine request.")
     parser.add_argument("--workspace", required=True, type=Path)
     args = parser.parse_args()
-    try:
-        with redirect_stdout(sys.stderr):
-            response = dispatch(args.workspace.expanduser().resolve(), json.load(sys.stdin))
-    except (workspace.WorkspaceError, OSError, RuntimeError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
-        response = {"error": str(error) or type(error).__name__}
+    with redirect_stdout(sys.stderr):
+        try:
+            response = respond(args.workspace.expanduser().resolve(), json.load(sys.stdin))
+        except (OSError, ValueError) as error:
+            response = {"error": str(error)}
     print(json.dumps(response, ensure_ascii=True))
 
 

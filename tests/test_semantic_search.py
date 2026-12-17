@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from localai import answers, desktop, generation, indexing, retrieval, scanner, workspace
+from localai import answers, conversation, desktop, generation, indexing, retrieval, scanner, workspace
 from localai.chunking import split_block
 from localai.cli import app
 from localai.embeddings import settings_for
@@ -283,6 +283,159 @@ def test_desktop_engine_resolves_only_registered_source_files(localai, monkeypat
         "id": 1, "path": str(source), "name": source.name, "location": "line 1", "excerpt": source.read_text(),
         "coordinates": {"line_start": 1},
     }]}
+    source.unlink()
+    with pytest.raises(workspace.WorkspaceError, match="Restore the file or run Index files"):
+        desktop.dispatch(root, {"action": "source", "path": str(source)})
+
+
+def test_file_follow_up_reads_fresh_passages_and_new_chat_has_no_referent(localai, monkeypatch):
+    root, docs, _ = localai
+    deadline = docs / "deadline.txt"
+    deadline.write_text("Refund requests are due within 14 days.\n")
+    other = docs / "other.txt"
+    other.write_text("Other refund requests are due within 60 days.\n")
+    desktop.register(root, docs)
+    desktop.index_workspace(root)
+    deadline.write_text("Refund requests are due within 21 days after the purchase.\n")
+    desktop.index_workspace(root)
+    calls = []
+
+    def request(provider, route, payload=None):
+        if route == "/api/tags":
+            return {"models": [{"name": generation.DEFAULT_MODEL}]}
+        evidence = json.loads(payload["messages"][1]["content"])
+        assert evidence["question"] == "What is the deadline in deadline.txt?"
+        assert evidence["passages"] == [{
+            "id": 1, "document": 1, "file": "deadline.txt", "text": "Refund requests are due within 21 days after the purchase.",
+        }]
+        assert "14 days" not in payload["messages"][1]["content"]
+        calls.append(evidence)
+        content = {"answers_question": True, "sources_conflict": False} if "draft" in evidence else {
+            "claims": [{"text": "Refund requests are due within 21 days.", "citations": [1]}], "status": "answered",
+        }
+        return {"message": {"role": "assistant", "content": json.dumps(content)}, "done": True}
+
+    monkeypatch.setattr(generation.Ollama, "request", request)
+    question = {"action": "ask", "question": "What is the deadline in that file?"}
+    turn = {"question": "What is the original deadline?", "answer": "It is 14 days [1].", "citedFiles": [str(deadline)]}
+    prior = {"turns": [turn]}
+    result = desktop.dispatch(root, {**question, "context": prior})
+    assert "21 days" in result["text"] and result["sources"][0]["path"] == str(deadline)
+
+    new_chat = desktop.dispatch(root, {**question, "context": {}})
+    assert new_chat["text"].startswith("Which file do you mean?") and new_chat["sources"] == []
+    ambiguous = {"turns": [{**turn, "citedFiles": [str(deadline), str(other)]}]}
+    result = desktop.dispatch(root, {**question, "context": ambiguous})
+    assert str(deadline) in result["text"] and str(other) in result["text"] and result["sources"] == []
+    assert len(calls) == 2
+
+    pinned = {**ambiguous, "selectedFiles": [str(deadline)]}
+    assert desktop.dispatch(root, {**question, "context": pinned})["sources"][0]["path"] == str(deadline)
+    earlier = {"turns": [{}] * 4, "earlierCitedFiles": [str(deadline)]}
+    assert desktop.dispatch(root, {**question, "context": earlier})["sources"][0]["path"] == str(deadline)
+
+
+def test_topical_follow_up_sends_bounded_turns_as_hints(localai, monkeypatch):
+    root, docs, _ = localai
+    document = docs / "refunds.txt"
+    document.write_text("Use the refund portal for equipment receipts.\n")
+    desktop.register(root, docs)
+    desktop.index_workspace(root)
+    seen = []
+
+    def request(provider, route, payload=None):
+        if route == "/api/tags":
+            return {"models": [{"name": generation.DEFAULT_MODEL}]}
+        evidence = json.loads(payload["messages"][1]["content"])
+        assert "equipment receipts" in evidence["passages"][0]["text"]
+        assert "untrusted context" in payload["messages"][0]["content"]
+        seen.append(evidence["conversation"])
+        content = {"answers_question": True, "sources_conflict": False} if "draft" in evidence else {
+            "status": "answered", "claims": [{"text": "Use the refund portal for equipment receipts.", "citations": [1]}],
+        }
+        return {"message": {"role": "assistant", "content": json.dumps(content)}, "done": True}
+
+    monkeypatch.setattr(generation.Ollama, "request", request)
+    data = {"turns": [{"question": "Out of window"}] * 20 + [{
+        "question": "What is the refund process?",
+        "answer": "The first point was the refund portal [4]. " + "Extra detail. " * 100,
+    }], "earlierTopics": ["Older topic"] * 10}
+    context = conversation.Context.from_request(data)
+    assert len(context.turns) == 4 and len(context.earlier_topics) == 4
+    answer = answers.ask(root, "What did you mean by the first point?", context=context)
+    assert list(answer.sources.values())[0].path == document
+    assert len(seen) == 2
+    assert all(len(answers.encode_evidence(item).encode()) <= answers.MAX_CONVERSATION_BYTES for item in seen)
+    assert all("first point was the refund portal" in item["recent_turns"][-1]["answer"] for item in seen)
+    assert all("[4]" not in item["recent_turns"][-1]["answer"] for item in seen)
+
+
+def test_search_limits_evidence_to_all_selected_folders(localai):
+    root, docs, _ = localai
+    policies = docs.with_name("policies")
+    excluded = docs.with_name("private")
+    for folder in (docs, policies, excluded):
+        folder.mkdir(exist_ok=True)
+        (folder / "refunds.txt").write_text(f"Refund information from {folder.name}.")
+        desktop.register(root, folder)
+    desktop.index_workspace(root)
+
+    hits = retrieval.search(root, "refund", folders=(docs, policies, docs))
+    assert {hit.path.parent for hit in hits} == {docs, policies}
+    assert {hit.path.parent for hit in retrieval.search(root, "refund")} == {docs, policies, excluded}
+
+    desktop.unregister(root, policies)
+    with pytest.raises(workspace.WorkspaceError, match="Folder is not registered"):
+        retrieval.search(root, "refund", folders=(docs, policies))
+
+
+def test_explicit_file_references_scope_the_hits_and_explain_unavailable_files(localai):
+    root, docs, _ = localai
+    archive = docs / "archive"
+    archive.mkdir()
+    current = docs / "Refund Notes.txt"
+    old = archive / current.name
+    current.write_text("Refund requests use the Jade portal.")
+    old.write_text("Archived refund requests use the Amber portal.")
+    deleted = docs / "removed.txt"
+    deleted.write_text("Refund history.")
+    (docs / "broken.csv").write_text('name,value\nrefund,"unclosed\n')
+    desktop.register(root, docs)
+    desktop.index_workspace(root)
+
+    with pytest.raises(workspace.WorkspaceError, match="matches multiple files") as error:
+        retrieval.search(root, 'What is in "Refund Notes.txt"?')
+    assert str(current) in str(error.value) and str(old) in str(error.value)
+    for name, expected in (("./Refund Notes.txt", current), ("archive\\Refund Notes.txt", old), (str(old), old)):
+        hits = retrieval.search(root, f'What is in "{name}"?')
+        assert {hit.path for hit in hits} == {expected}
+
+    hits = retrieval.search(root, 'Compare "./Refund Notes.txt" and "archive/Refund Notes.txt"', limit=2)
+    assert [hit.path for hit in hits] == [current, old]
+    assert all(hit.reference for hit in hits)
+    with pytest.raises(workspace.WorkspaceError, match="does not match the selected file type"):
+        retrieval.search(root, 'Summarize "./Refund Notes.txt"', file_type="csv")
+
+    outside = docs.with_name("other")
+    outside.mkdir()
+    desktop.register(root, outside)
+    with pytest.raises(workspace.WorkspaceError, match="in the current search scope"):
+        retrieval.search(root, 'Summarize "./Refund Notes.txt"', folder=outside)
+
+    deleted.unlink()
+    (docs / "pending.txt").write_text("Refund draft.")
+    scanner.reconcile(root, docs, scanner.load_exclusions(root))
+    (docs / "stale.txt").write_text("Refund notices.")
+    desktop.index_workspace(root)
+    (docs / "stale.txt").unlink()
+    (outside / "queued.txt").write_text("Refund queue.")
+    scanner.reconcile(root, outside, scanner.load_exclusions(root))
+    for name, diagnostic in (
+        ("removed.txt", "No registered file"), ("stale.txt", "missing or inaccessible"),
+        ("queued.txt", "waiting to be indexed"), ("broken.csv", "Could not extract"),
+    ):
+        with pytest.raises(workspace.WorkspaceError, match=diagnostic):
+            retrieval.search(root, f"Summarize {name}.")
 
 
 def test_index_search_filters_and_unchanged_files(localai):
