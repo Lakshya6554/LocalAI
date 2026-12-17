@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from localai import jobs, scanner, workspace
+from localai import extraction, jobs, references, scanner, workspace
 from localai.cli import app
+from localai.workspace import WorkspaceError
 
 
 def link_directory(link: Path, target: Path) -> None:
@@ -208,3 +209,35 @@ def test_existing_m1_workspace_is_upgraded(tmp_path):
     assert "1 discovered, 1 new" in result.stdout
     with sqlite3.connect(root / "metadata.db") as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == workspace.SCHEMA_VERSION
+
+
+def test_next_worker_reclaims_a_dead_workers_job_at_once(localai):
+    root, run = localai
+    docs = root.parent / "docs"
+    docs.mkdir()
+    (docs / "a.txt").write_text("alpha")
+    (docs / "b.txt").write_text("beta")
+    assert run("add", docs).exit_code == 0
+
+    with jobs.worker_lock(root):
+        assert jobs.claim(root) is not None
+        with pytest.raises(WorkspaceError, match="already running"):
+            list(extraction.extract_pending(root))
+    # The lock is free and the lease is still live, as after a killed worker.
+    results = list(extraction.extract_pending(root))
+
+    assert sorted(result.path.name for result in results) == ["a.txt", "b.txt"]
+    assert not any(result.error or result.interrupted for result in results)
+
+
+@pytest.mark.parametrize(("question", "names"), [
+    ("What does John's-notes.pdf say?", ("John's-notes.pdf",)),
+    ("Summarize report(1).pdf.", ("report(1).pdf",)),
+    ("Is budget,final.xlsx current?", ("budget,final.xlsx",)),
+    ("Compare a.txt,b.csv and (c.md).", ("a.txt", "b.csv", "c.md")),
+    ("Check (see notes.txt), then plan.pdf(page 2)", ("notes.txt", "plan.pdf")),
+    ("What is notes.txt's deadline?", ("notes.txt",)),
+    ("Open 'my file.pdf' or (report (1).pdf)", ("my file.pdf",)),
+])
+def test_unquoted_names_keep_their_punctuation(question, names):
+    assert references.explicit_names(question) == names

@@ -3,14 +3,17 @@
 import os
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from localai.extractors import PROCESSORS
 from localai.workspace import WorkspaceError
 
-TOKENS = re.compile(r'''(?<!\w)(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`)|[^\s"'`<>()\[\]{},;!?]+''')
+# Unquoted names may contain commas, parentheses, and apostrophes between letters.
+TOKENS = re.compile(r'''(?<!\w)(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`)|(?:[^\s"'`<>\[\]{};!?]|(?<=\w)'(?=\w))+''')
+
+COPY_SUFFIX = re.compile(r"\(\d+\)\.\w+")
 
 
 @dataclass(frozen=True)
@@ -26,14 +29,47 @@ def reference_key(name: str) -> str:
     return os.path.normcase(f"./{normalized}" if path.startswith("./") else normalized)
 
 
+def is_document_name(name: str) -> bool:
+    path = name.replace("\\", "/")
+    return "://" not in path and Path(path).suffix.lower() in PROCESSORS
+
+
+def trim_punctuation(token: str) -> str:
+    """Drop sentence punctuation around a name, keeping parentheses that belong to it."""
+    previous = None
+    while token != previous:
+        previous = token
+        token = token.lstrip(",").rstrip(".:,")
+        if token.startswith("(") and token.count("(") > token.count(")"):
+            token = token[1:]
+        elif token.endswith(")") and token.count(")") > token.count("("):
+            token = token[:-1]
+        elif token.startswith("(") and token.endswith(")"):
+            token = token[1:-1]
+        if token[-2:] in ("'s", "\u2019s") and is_document_name(token[:-2]):
+            token = token[:-2]
+    return token
+
+
+def unquoted_names(token: str) -> Iterator[str]:
+    """Split a token where a comma or parenthesis follows a complete filename."""
+    name = ""
+    for piece in re.split(r"([,(])", token):
+        if piece in (",", "(") and is_document_name(trim_punctuation(name)):
+            yield trim_punctuation(name)
+            name = ""
+        name += piece
+    yield trim_punctuation(name)
+
+
 def explicit_names(text: str) -> tuple[str, ...]:
     names = {}
     for match in TOKENS.finditer(text):
         quoted = next((group for group in match.groups() if group is not None), None)
-        name = quoted if quoted is not None else match[0].rstrip(".:")
-        path = name.replace("\\", "/")
-        if "://" not in path and Path(path).suffix.lower() in PROCESSORS:
-            names.setdefault(reference_key(name), name)
+        for name in (quoted,) if quoted is not None else unquoted_names(match[0]):
+            # "(1).pdf" alone is the tail of an unquoted "report (1).pdf", not a filename.
+            if is_document_name(name) and not (quoted is None and COPY_SUFFIX.fullmatch(name)):
+                names.setdefault(reference_key(name), name)
     return tuple(names.values())
 
 

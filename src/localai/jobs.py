@@ -1,13 +1,15 @@
 """SQLite-backed processing queue with a single active job lease."""
 
+import os
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from localai.workspace import connect
+from localai.workspace import WorkspaceError, connect
 
 LEASE_SECONDS = 300
 
@@ -37,6 +39,38 @@ def enqueue(connection: sqlite3.Connection, file_id: int, revision: int, operati
         "INSERT INTO processing_jobs (file_id, revision, operation) VALUES (?, ?, ?)",
         (file_id, revision, operation),
     )
+
+
+@contextmanager
+def worker_lock(workspace: Path) -> Iterator[None]:
+    """Allow one extraction worker, and requeue jobs a dead worker left running.
+
+    The operating system releases the lock when its process exits, so holding it
+    proves that no earlier worker is still alive.
+    """
+    with connect(workspace):
+        pass  # Report an uninitialized workspace before creating the lock file.
+    with (workspace / "worker.lock").open("ab") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise WorkspaceError("Another extraction is already running. Wait for it to finish, then try again.") from error
+        with connect(workspace) as connection:
+            connection.execute(
+                """
+                UPDATE processing_jobs SET status = 'pending', lease_token = NULL, lease_until = NULL
+                WHERE status = 'running'
+                """
+            )
+        yield  # Closing the file releases the lock.
 
 
 def claim(workspace: Path, *, lease_seconds: float = LEASE_SECONDS) -> Job | None:

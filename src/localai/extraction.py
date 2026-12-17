@@ -110,8 +110,9 @@ def extract_job(workspace: Path, job: jobs.Job) -> ExtractionResult:
 
 
 def extract_pending(workspace: Path) -> Iterator[ExtractionResult]:
-    while job := jobs.claim(workspace):
-        result = extract_job(workspace, job)
-        yield result
-        if result.interrupted:
-            break
+    with jobs.worker_lock(workspace):
+        while job := jobs.claim(workspace):
+            result = extract_job(workspace, job)
+            yield result
+            if result.interrupted:
+                break
