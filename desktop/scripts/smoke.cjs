@@ -43,6 +43,26 @@ async function smoke() {
     await dialog.getByText('2 Indexed', { exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 
+    if (process.argv.includes('--workspace-only')) {
+      await page.getByRole('button', { name: 'Model settings' }).click();
+      await page.getByLabel('Ollama model').fill('qwen2.5:3b');
+      await page.getByLabel('Loopback port').fill('11435');
+      await page.getByRole('button', { name: 'Save settings' }).click();
+      await page.getByText('Local model · qwen2.5:3b').waitFor();
+
+      await app.close();
+      app = await start();
+      const restored = await app.firstWindow();
+      await restored.getByText('Local model · qwen2.5:3b').waitFor();
+      await restored.getByRole('button', { name: 'Model settings' }).click();
+      assert.equal(await restored.getByLabel('Loopback port').inputValue(), '11435');
+      await restored.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+      await restored.getByRole('button', { name: 'Local workspace' }).click();
+      await restored.getByRole('dialog').getByText('2 Indexed', { exact: true }).waitFor();
+      console.log('Folder setup, indexing, and saved model settings passed after restart.');
+      return;
+    }
+
     const question = 'What is the Acme travel reimbursement submission deadline, and which portal should I use?';
     await page.getByRole('textbox', { name: 'Ask about your files' }).fill(question);
     await page.getByRole('button', { name: 'Send question' }).click();
