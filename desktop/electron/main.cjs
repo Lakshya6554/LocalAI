@@ -4,14 +4,16 @@ const { randomUUID } = require('node:crypto');
 const { existsSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const DesktopSetup = require('./setup.cjs');
 
 const isMac = process.platform === 'darwin';
 const isWindows = process.platform === 'win32';
 const defaultWorkspace = path.join(os.homedir(), '.localai');
 const workspaceArgument = process.argv.indexOf('--workspace');
-const workspace = (workspaceArgument > 0 && process.argv[workspaceArgument + 1]) ||
-  process.env.LOCALAI_WORKSPACE || defaultWorkspace;
+const workspace = path.resolve((workspaceArgument > 0 && process.argv[workspaceArgument + 1]) ||
+  process.env.LOCALAI_WORKSPACE || defaultWorkspace);
 const backend = backendOrigin(process.env.LOCALAI_BACKEND_URL);
+const setup = backend ? null : new DesktopSetup(workspace, (request, signal) => runEngine(request, null, signal));
 let mainWindow;
 let engineQueue = Promise.resolve();
 let activeAsk = null;
@@ -67,16 +69,17 @@ function engineCommand() {
   return [python, ['-m', 'localai.desktop'], path.join(project, 'src')];
 }
 
-function runEngine(request, ask) {
+function runEngine(request, ask, signal) {
   if (backend) return remoteEngine(request, ask);
   return new Promise((resolve, reject) => {
     if (ask?.cancelled) return resolve({ cancelled: true });
     const [program, args, sourcePath] = engineCommand();
     const environment = { ...process.env, PYTHONUTF8: '1', HF_HUB_DISABLE_TELEMETRY: '1' };
+    if (request.action === 'setup-search') environment.HF_HUB_DISABLE_XET = '1';
     if (sourcePath) environment.PYTHONPATH = [sourcePath, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
     const child = spawn(program, [...args, '--workspace', workspace], {
       env: environment,
-      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, signal,
     });
     if (ask) ask.child = child;
     let output = '';
@@ -134,6 +137,9 @@ function text(value, limit = 2048) {
 }
 
 handle('workspace:status', () => enqueue({ action: 'status' }));
+handle('setup:status', () => setup?.open() ?? { complete: true });
+handle('setup:run', (action) => setup?.run(action) ?? { complete: true });
+handle('setup:cancel', () => setup?.cancel() ?? { complete: true });
 handle('workspace:index', () => enqueue({ action: 'index' }));
 handle('workspace:add', async (input) => {
   if (backend) return enqueue({ action: 'register', path: text(input, 8192) });
@@ -234,6 +240,9 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(showMainWindow);
   app.on('activate', () => { if (app.isReady()) showMainWindow(); });
   app.on('second-instance', () => { if (app.isReady()) showMainWindow(); });
-  app.on('before-quit', () => stopAsk().catch(() => {}));
+  app.on('before-quit', () => {
+    setup?.stop();
+    stopAsk().catch(() => {});
+  });
   app.on('window-all-closed', () => { if (!isMac) app.quit(); });
 }

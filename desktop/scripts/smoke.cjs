@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { _electron: electron } = require('playwright-core');
@@ -8,30 +9,124 @@ const desktop = path.resolve(__dirname, '..');
 const fixture = path.resolve(desktop, '../tests/fixtures/mvp/travel');
 const referenceFixture = path.resolve(desktop, '../tests/fixtures/mvp/reference');
 
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address();
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
 async function smoke() {
-  const run = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-desktop-'));
+  const resume = process.env.LOCALAI_SMOKE_RESUME;
+  const run = resume ? path.resolve(resume) : fs.mkdtempSync(path.join(os.tmpdir(), 'localai-desktop-'));
   const workspace = path.join(run, 'workspace');
   const folder = path.join(run, 'travel');
   const reference = path.join(run, 'reference');
-  fs.cpSync(fixture, folder, { recursive: true });
-  fs.cpSync(referenceFixture, reference, { recursive: true });
+  const workspaceOnly = process.argv.includes('--workspace-only');
+  const recovery = process.argv.includes('--verify-recovery');
+  const setupOnly = process.argv.includes('--setup-only');
+  const mockup = process.argv.includes('--mockup');
   const cache = process.env.LOCALAI_SMOKE_MODEL_CACHE;
-  if (cache) fs.cpSync(cache, path.join(workspace, 'models'), { recursive: true });
+  if (resume) {
+    assert.ok(setupOnly && !recovery && !workspaceOnly && !mockup, 'Resume an interrupted smoke run with --setup-only.');
+    assert.ok(fs.existsSync(path.join(workspace, 'config.yaml')) && fs.existsSync(path.join(run, 'ollama-models')),
+      'Set LOCALAI_SMOKE_RESUME to the disposable directory from a --verify-recovery run.');
+  } else {
+    fs.mkdirSync(workspace);
+    fs.cpSync(fixture, folder, { recursive: true });
+    fs.cpSync(referenceFixture, reference, { recursive: true });
+    if (cache && !recovery) fs.cpSync(cache, path.join(workspace, 'models'), { recursive: true });
+    if (workspaceOnly) fs.writeFileSync(path.join(workspace, '.desktop-setup-v1'), '1\n');
+    if (recovery || mockup) {
+      const model = recovery ? '  model: "qwen2.5:1.5b"\n' : '';
+      fs.writeFileSync(path.join(workspace, 'config.yaml'), `generation:\n${model}  port: ${await freePort()}\n`);
+    }
+  }
   console.log(`Smoke test workspace and screenshots: ${run}`);
 
   const packaged = process.env.LOCALAI_PACKAGED_APP;
   const start = () => electron.launch({
     executablePath: packaged || require('electron'),
     args: packaged ? [] : [desktop],
-    env: { ...process.env, LOCALAI_WORKSPACE: workspace, LOCALAI_PROFILE: path.join(run, 'profile') },
+    env: {
+      ...process.env, LOCALAI_WORKSPACE: workspace, LOCALAI_PROFILE: path.join(run, 'profile'),
+      ...((recovery || resume) && { OLLAMA_MODELS: path.join(run, 'ollama-models') }),
+    },
   });
   let app;
+  let page;
+  const queueFolder = () => app.evaluate(({ dialog }, directory) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
+  }, folder);
   try {
     app = await start();
-    await app.evaluate(({ dialog }, directory) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
-    }, folder);
-    const page = await app.firstWindow();
+    await queueFolder();
+    page = await app.firstWindow();
+    if (!workspaceOnly) {
+      await page.getByRole('heading', { name: 'Set up LocalAI' }).waitFor();
+      const open = page.getByRole('button', { name: 'Open workspace' });
+      const download = page.getByRole('button', { name: 'Download all and set up' });
+      const setupAction = page.locator('.setup-actions button:enabled').filter({ hasText: /^(Open workspace|Download all and set up)$/ });
+      await setupAction.waitFor({ timeout: 120000 });
+      if (mockup) {
+        const screenshot = path.resolve(desktop, '../docs/mockups/localai-first-launch-setup.png');
+        await page.screenshot({ path: screenshot });
+        await page.setViewportSize({ width: 680, height: 540 });
+        const bottom = await page.locator('.setup-footer').evaluate((element) => element.getBoundingClientRect().bottom);
+        assert.ok(bottom <= 540, `The setup actions extend below the minimum viewport (${bottom}px).`);
+        console.log(`Updated ${screenshot}`);
+        return;
+      }
+      if (recovery) {
+        await download.click({ timeout: 120000 });
+        const chat = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Chat model', exact: true }) });
+        await chat.locator('progress[value]:not([value="0"])').waitFor({ timeout: 900000 });
+        await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await page.getByRole('alert').filter({ hasText: 'Setup paused' }).waitFor();
+        await chat.getByRole('button', { name: 'Retry', exact: true }).click();
+        console.log('Interrupted an active chat model download and retried it.');
+      } else if (cache || resume) {
+        await page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Search model' }) })
+          .getByText('Ready', { exact: true }).waitFor({ timeout: 120000 });
+      }
+      if (!recovery) {
+        if (!await open.isEnabled()) await download.click({ timeout: 120000 });
+      }
+      await open.click({ timeout: 900000 });
+      await page.getByRole('heading', { name: 'Set up LocalAI' }).waitFor({ state: 'hidden' });
+      console.log('First-launch setup passed.');
+      if (recovery) {
+        // Re-run setup in the disposable workspace to prove the runtime and both models are detected.
+        await app.close();
+        fs.unlinkSync(path.join(workspace, '.desktop-setup-v1'));
+        app = await start();
+        await queueFolder();
+        page = await app.firstWindow();
+        const row = (name) => page.getByRole('listitem').filter({ has: page.getByRole('heading', { name, exact: true }) });
+        await row('Search model').getByText('Ready', { exact: true }).waitFor({ timeout: 120000 });
+        const runtime = row('Local runtime');
+        await runtime.getByText('Ollama detected', { exact: true }).waitFor();
+        const startRuntime = runtime.getByRole('button', { name: 'Start', exact: true });
+        const detectedRuntime = startRuntime.or(runtime.getByText('Ready', { exact: true }));
+        await detectedRuntime.waitFor();
+        if (await startRuntime.isVisible()) await startRuntime.click();
+        await row('Chat model').getByText('Ready', { exact: true }).waitFor({ timeout: 120000 });
+        await page.getByRole('button', { name: 'Open workspace' }).click();
+        await page.getByRole('heading', { name: 'Set up LocalAI' }).waitFor({ state: 'hidden' });
+        console.log('Detected the existing runtime and verified both cached models.');
+      }
+      if (setupOnly) {
+        await app.close();
+        app = await start();
+        await (await app.firstWindow()).getByRole('button', { name: 'Local workspace' }).waitFor();
+        console.log('The workspace reopened without the checklist.');
+        return;
+      }
+    }
     await page.getByText('Local model · qwen2.5:1.5b').waitFor();
     await page.screenshot({ path: path.join(run, 'welcome.png') });
     await page.getByRole('button', { name: 'Local workspace' }).click();
@@ -43,7 +138,7 @@ async function smoke() {
     await dialog.getByText('2 Indexed', { exact: true }).waitFor();
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 
-    if (process.argv.includes('--workspace-only')) {
+    if (workspaceOnly) {
       await page.getByRole('button', { name: 'Model settings' }).click();
       await page.getByLabel('Ollama model').fill('qwen2.5:3b');
       await page.getByLabel('Loopback port').fill('11435');
@@ -153,6 +248,7 @@ async function smoke() {
     await app.close();
     app = await start();
     const restored = await app.firstWindow();
+    page = restored;
     await restored.getByRole('button', { name: /^What is the Acme travel/ }).click();
     await restored.getByText(/Orchid portal/).waitFor();
     await restored.getByRole('article', { name: 'LocalAI answer' }).last().getByText(/14 days/).waitFor();
@@ -233,6 +329,13 @@ async function smoke() {
     await restoredPreview.getByRole('button', { name: 'Lodging', exact: true }).waitFor();
     await restoredPreview.getByRole('cell', { name: '185' }).waitFor();
     console.log('Folder setup, indexing, chat controls, folder scope, six file previews, original-file handoff, model recovery, selected files, a fresh citation follow-up after restart, and new-chat isolation passed.');
+  } catch (error) {
+    if (page && !page.isClosed()) {
+      const alerts = await page.getByRole('alert').allTextContents().catch(() => []);
+      if (alerts.length) console.error('App alerts:', alerts.join('\n'));
+      await page.screenshot({ path: path.join(run, 'failure.png'), timeout: 5000 }).catch(() => {});
+    }
+    throw error;
   } finally {
     await app?.close();
   }
