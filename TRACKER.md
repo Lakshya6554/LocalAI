@@ -2,9 +2,9 @@
 
 [Implementation plan](IMPLEMENTATION_PLAN.md) · [Product requirements](PRD_Doc.md)
 
-- **Current milestone** M6 — Desktop app
-- **Next task** M6 gate — Verify the clean-install walkthrough on Windows and Linux and close the desktop milestone
-- **Progress** 5 of 11 milestone gates passed
+- **Current milestone** M7 — Background monitoring
+- **Next task** M7.1 — Add native Watchdog monitoring and daemon controls
+- **Progress** 6 of 11 milestone gates passed
 
 Check off tasks when their behavior has been verified. When passing a milestone gate, add the test command, result, or other evidence below it and update the progress above. Keep any blocker with the affected task.
 
@@ -69,7 +69,7 @@ M5.3 and M5 gate verification on macOS with Python 3.13.9 and Ollama 0.40.22. A 
 - [x] **M6.5** Maintain a bounded context for each chat using recent user and assistant turns, selected files, and citations. Summarize older turns as needed. Use earlier turns to interpret follow-ups and retrieve fresh evidence for factual answers. Verify that references such as “that file” survive a restart and that a new chat starts with its own context.
 - [x] **M6.6** Add a Docker Compose file that starts the backend, Ollama, model initialization, and a browser UI with `docker compose up -d --build`. Mount the selected host folders and persist workspace data, indexes, and downloaded models in volumes. Add readiness checks, verify that the desktop app can use the same backend, and compare native and containerized Ollama performance on macOS.
 - [x] **M6.7** Add the [first-launch setup checklist](docs/mockups/localai-first-launch-setup.png) to the installed app. Check the device and available storage, recommend a compatible chat model, and detect the Ollama runtime and models already installed. Offer in-app setup for the runtime and individual or combined downloads for the search and chat models. Show download sizes, progress, and retry controls. Open the workspace after the runtime starts and both models pass a readiness check.
-- [ ] **M6 gate** On macOS, Windows, and Linux, complete first-launch setup from a clean install with no cached models. Verify recovery after an interrupted download and reuse of detected models. Then register and index a folder, reference a file by name, ask a follow-up that relies on the conversation, open a cited file, and restart and continue the chat. Verify that the Compose stack can index a mounted folder and answer a question from the browser UI.
+- [x] **M6 gate** On macOS, Windows, and Linux, complete first-launch setup from a clean install with no cached models. Verify recovery after an interrupted download and reuse of detected models. Then register and index a folder, reference a file by name, ask a follow-up that relies on the conversation, open a cited file, and restart and continue the chat. Verify that the Compose stack can index a mounted folder and answer a question from the browser UI.
 
 The M6 desktop app now uses React and Electron with a bundled Python engine. The Apple Silicon DMG passed checksum verification. Its packaged app passed the live macOS walkthrough for folder selection, indexing, an Ollama answer, a citation preview, and reopening a conversation after restart. All 26 Python tests passed.
 
@@ -97,7 +97,7 @@ M6.7 adds the first-launch checklist with runtime and model detection, separate 
 
 The M6 gate Compose walkthrough passed on Ubuntu 22.04. Chrome registered and indexed the mounted travel folder, returned the 14-day deadline with a citation, and verified the original file download. Electron answered from the same backend. The full macOS and Linux installer walkthroughs passed. Windows passed clean setup, interruption and retry, and cached-model reuse. Its citation test stopped when the app returned the same file with a long path in place of the test runner’s 8.3 alias. The test now resolves both paths before comparing them. [GitHub Actions verification](https://github.com/Lakshya6554/LocalAI/actions/runs/50133925714)
 
-Linux and Compose passed again after the file-discovery change. The macOS rerun passed clean setup and cache reuse before a keyboard focus race stopped the chat smoke test. The test now clicks Stop for the initial cancellation and retains keyboard coverage during answer display. The full local macOS smoke test passed with that change. The Windows rerun is pending. [Installer rerun](https://github.com/Lakshya6554/LocalAI/actions/runs/50137358993)
+Windows, Linux, and Compose passed after the file-discovery change. The Windows installer walkthrough verified download retry, detected both cached models, indexed the fixture, answered a named-file question, handed off the cited file, and continued the conversation after restart. The macOS installer walkthrough passed in the first run. Its rerun passed clean setup and cache reuse before a keyboard focus race stopped the chat smoke test. The test now clicks Stop for the initial cancellation and retains keyboard coverage during answer display. The full local macOS smoke test passed with that change. Together these runs satisfy the M6 gate. [Installer rerun](https://github.com/Lakshya6554/LocalAI/actions/runs/50137358993)
 
 ## M7 — Background monitoring
 
