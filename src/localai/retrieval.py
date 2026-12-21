@@ -1,16 +1,20 @@
 """Find semantic matches and resolve them against the current SQLite index."""
 
+import heapq
 import json
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
-from localai import references
+from localai import media, ocr, references, vision
 from localai.embeddings import Embedder, settings_for
 from localai.extractors import PROCESSORS
 from localai.indexing import open_vectors
 from localai.workspace import WorkspaceError, connect
+
+CSV_HEADER_QUERY = re.compile(r"\b(?:headers?|column (?:names?|headings?)|names? of (?:the )?columns)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,78 @@ def search_scope(connection, folder: Path | None, folders: tuple[Path, ...], fil
     return roots, processor
 
 
+IMAGE_REQUEST = re.compile(
+    r"(?:(?:show(?: me)?|find|list|give me)\s+)?(?:(?:a|an|my|the|all|some)\s+)*"
+    r"(?:photos?|pictures?|images?|screenshots?)\s+(?:of|showing|depicting|with)\s+(.+)", re.I,
+)
+
+
+SCENE_REQUEST = re.compile(
+    r"(?:(?:show(?: me)?|find|list|give me)\s+)?(?:(?:a|an|my|the|all|some|video)\s+)*"
+    r"(?:videos?|scenes?|frames?|clips?)\s+(?:of|showing|depicting|with)\s+(.+)", re.I,
+)
+
+
+def visual_hits(connection, workspace, collection, query, roots, processor, request):
+    import numpy as np
+
+    rows = connection.execute(
+        """
+        SELECT folders.path AS folder, f.path, i.caption, i.embedding, i.timestamp_ms
+        FROM (
+            SELECT file_id, revision, caption, embedding, model, NULL AS timestamp_ms FROM image_features
+            UNION ALL
+            SELECT v.file_id, e.revision, e.text, v.embedding, v.model, v.timestamp_ms
+            FROM video_frames v JOIN extracted_blocks e ON v.file_id=e.file_id AND v.ordinal=e.ordinal
+        ) i JOIN files f ON f.id=i.file_id AND f.revision=i.revision
+        JOIN folders ON folders.id=f.folder_id
+        JOIN vector_batches b ON b.id=f.vector_batch_id AND b.revision=f.revision
+        WHERE f.present=1 AND f.indexed_at IS NOT NULL AND i.model=? AND b.collection=?
+        """,
+        (vision.MODEL_ID, collection),
+    )
+    vector = None
+    for row in rows:
+        timestamp = row["timestamp_ms"]
+        if request and (request.re is SCENE_REQUEST) != (timestamp is not None):
+            continue
+        root = Path(row["folder"])
+        if roots and root not in roots:
+            continue
+        path = root / row["path"]
+        if processor and PROCESSORS.get(path.suffix.lower()) is not processor:
+            continue
+        if vector is None:
+            vector = vision.query_vector(workspace, query)
+        score = float(vector @ np.frombuffer(row["embedding"], dtype="<f4"))
+        location = {"section": "AI-generated caption"}
+        if timestamp is not None:
+            location["frame_ms"] = timestamp
+        yield SearchHit(path, row["caption"], location, score)
+
+
+def merge_visual(hits, images, limit, request):
+    # Merge captions and CLIP matches for the same instant without combining
+    # different scenes or replacing spoken passages from that video.
+    matches = {}
+    for hit in images:
+        if hit.score >= 0.23:
+            weight = 12 if request else 8
+            scaled = 1 - (0.7 if request else 0.9) / (1 + weight * (hit.score - 0.23))
+            matches[hit.path, hit.location.get("frame_ms")] = replace(hit, score=scaled)
+    remaining = []
+    for hit in hits:
+        if request and hit.score < 0.30:
+            continue
+        key = hit.path, hit.location.get("frame_ms")
+        if key in matches or request:
+            if key not in matches or hit.score > matches[key].score:
+                matches[key] = hit
+        else:
+            remaining.append(hit)
+    return sorted([*matches.values(), *remaining], key=lambda hit: hit.score, reverse=True)[:limit]
+
+
 def search(
     workspace: Path,
     query: str,
@@ -56,6 +132,7 @@ def search(
     settings = settings_for(workspace)
     explicit = references.explicit_names(query if reference_text is None else reference_text)
     names = explicit or reference_paths
+    request = None if names else IMAGE_REQUEST.fullmatch(query.strip()) or SCENE_REQUEST.fullmatch(query.strip())
     with connect(workspace) as connection, open_vectors(workspace) as client:
         roots, processor = search_scope(connection, folder, folders, file_type)
         if names:
@@ -78,7 +155,7 @@ def search(
         ).fetchone():
             return []
 
-        vector = Embedder(workspace, settings).encode([query])[0]
+        vector = Embedder(workspace, settings).encode([request[1] if request else query])[0]
         if named:
             first_hits, extra_hits = [], []
             for file in named:
@@ -93,6 +170,10 @@ def search(
                 ]
                 if not hits:
                     raise WorkspaceError(f'"{file.path}" is unavailable in the search index. Run Index files, then retry.')
+                if file.path.suffix.lower() == ".csv" and CSV_HEADER_QUERY.search(query):
+                    header = csv_header(connection, file, label)
+                    if header is not None:
+                        hits = [header, *(hit for hit in hits if hit.location != header.location)]
                 first_hits.append(hits[0])
                 extra_hits.extend(hits[1:])
             return (first_hits + sorted(extra_hits, key=lambda hit: hit.score, reverse=True))[:limit]
@@ -112,13 +193,43 @@ def search(
                     continue
                 if processor is not None and PROCESSORS.get(hit.path.suffix.lower()) is not processor:
                     continue
+                if request and request.re is SCENE_REQUEST and "frame_ms" not in hit.location:
+                    continue
+                if request and request.re is IMAGE_REQUEST and hit.path.suffix.lower() not in ocr.IMAGE_TYPES:
+                    continue
                 hits.append(hit)
                 if len(hits) == limit:
                     break
             if len(points) < page_size:
                 break
             offset += len(points)
-        return hits
+    with connect(workspace) as connection:
+        try:
+            images = heapq.nlargest(
+                limit,
+                visual_hits(connection, workspace, settings.collection, request[1] if request else query, roots, processor, request),
+                key=lambda hit: hit.score,
+            )
+        except WorkspaceError:
+            if request:
+                raise
+            images = []  # A missing optional model must not disable document search.
+    return merge_visual(hits, images, limit, request)
+
+
+def csv_header(connection, file: references.ReferencedFile, label: str) -> SearchHit | None:
+    # The CSV extractor uses the first nonblank record as the header.
+    row = connection.execute(
+        """
+        SELECT e.text, e.location FROM extracted_blocks AS e
+        JOIN vector_batches AS b ON b.file_id = e.file_id AND b.revision = e.revision
+        WHERE b.id = ? ORDER BY e.ordinal LIMIT 1
+        """,
+        (file.batch_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return SearchHit(file.path, row["text"], json.loads(row["location"]), 1.0, label)
 
 
 def read_hits(connection, points, collection: str):
@@ -144,6 +255,10 @@ def read_hits(connection, points, collection: str):
 
 
 def source_label(location: dict) -> str:
+    if "frame_ms" in location:
+        return f"frame at {media.timestamp(location['frame_ms'])}"
+    if "timestamp_start" in location:
+        return f"{media.timestamp(location['timestamp_start'])}–{media.timestamp(location['timestamp_end'])}"
     details = [
         f"{key} {location[key]}"
         for key in ("page", "section", "paragraph", "table", "sheet", "row")

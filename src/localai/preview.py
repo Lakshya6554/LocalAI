@@ -3,6 +3,7 @@
 import base64
 import csv
 import io
+import json
 import math
 import os
 import re
@@ -11,8 +12,9 @@ from pathlib import Path
 from typing import BinaryIO
 from zipfile import BadZipFile, ZipFile
 
+from localai import media, ocr
 from localai.file_access import open_regular, open_root
-from localai.workspace import WorkspaceError
+from localai.workspace import WorkspaceError, connect
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_OFFICE_BYTES = 96 * 1024 * 1024
@@ -177,12 +179,62 @@ def word_preview(source: BinaryIO, page: int | None, location: dict) -> dict:
     return {"kind": "word", "page": page, "has_next": len(visible) > WORD_BLOCKS, "blocks": blocks}
 
 
+def media_preview(root: Path, path: Path, page: int | None, location: dict) -> dict:
+    page_size = 30
+    focus = location.get("segment", 1)
+    page = page or (focus - 1) // page_size + 1
+    first = (page - 1) * page_size + 1
+    with connect(root) as db:
+        folders = (Path(row[0]) for row in db.execute("SELECT path FROM folders"))
+        folder = next((item for item in folders if path.is_relative_to(item)), None)
+        if folder is None:
+            raise WorkspaceError("Recording is outside registered folders.")
+        if "frame_ms" in location:
+            frame = db.execute(
+                """SELECT v.thumbnail FROM video_frames v
+                   JOIN extracted_blocks e ON e.file_id=v.file_id AND e.ordinal=v.ordinal
+                   JOIN files f ON f.id=e.file_id AND f.revision=e.revision
+                   JOIN folders ON folders.id=f.folder_id
+                   WHERE folders.path=? AND f.path=? AND f.present=1 AND v.timestamp_ms=?""",
+                (str(folder), str(path.relative_to(folder)), location["frame_ms"]),
+            ).fetchone()
+            if frame is None:
+                raise WorkspaceError("The cited frame is no longer indexed.")
+            return {"kind": "frame", "image": base64.b64encode(frame["thumbnail"]).decode("ascii"),
+                    "time": media.timestamp(location["frame_ms"])}
+        rows = db.execute(
+            """
+            SELECT e.ordinal, e.text, e.location FROM extracted_blocks e
+            JOIN files f ON f.id=e.file_id AND f.revision=e.revision
+            JOIN folders ON folders.id=f.folder_id
+            WHERE folders.path=? AND f.path=? AND f.present=1 AND e.ordinal>=?
+              AND NOT EXISTS (SELECT 1 FROM video_frames v WHERE v.file_id=e.file_id AND v.ordinal=e.ordinal)
+            ORDER BY e.ordinal LIMIT ?
+            """, (str(folder), str(path.relative_to(folder)), first, page_size + 1),
+        ).fetchall()
+    if not rows:
+        raise WorkspaceError("No transcript available for this part of the recording.")
+    segments = []
+    for row in rows[:page_size]:
+        point = json.loads(row["location"])
+        segments.append({
+            "time": media.timestamp(point["timestamp_start"]), "text": row["text"],
+            "focus": row["ordinal"] == focus,
+        })
+    return {"kind": "transcript", "page": page, "has_next": len(rows) > page_size, "segments": segments}
+
+
 def document_preview(path: Path, page: int | None, sheet: str | None, location: dict) -> dict:
     suffix = path.suffix.lower()
     with open_root(path.parent) as directory, open_regular(directory, path.name) as source:
         if os.fstat(source.fileno()).st_size > MAX_FILE_BYTES:
             raise WorkspaceError("This file is too large for the inline preview. Open the original file to view it.")
         try:
+            if suffix in ocr.IMAGE_TYPES:
+                image = ocr.read_image(source, suffix, 1600)
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG")
+                return {"kind": "image", "image": base64.b64encode(buffer.getvalue()).decode("ascii")}
             if suffix == ".pdf":
                 return pdf_preview(source, page or location.get("page", 1))
             if suffix == ".docx":

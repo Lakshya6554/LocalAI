@@ -153,6 +153,37 @@ def test_ask_retrieves_the_requested_topic_and_bounds_context(monkeypatch, tmp_p
     assert answers.ask(tmp_path, "Summarize my notes about travel expenses").sources == {}
 
 
+def test_named_csv_header_is_cited_after_an_empty_draft(localai, monkeypatch):
+    root, docs, _ = localai
+    path = docs / "records.csv"
+    path.write_text("\nname,department,office\nAlice,Operations,London\n")
+    desktop.register(root, docs)
+    desktop.index_workspace(root)
+    drafts = []
+    supported = True
+
+    def generate(provider, instructions, evidence, *, response_schema):
+        passages = json.loads(evidence)["passages"]
+        assert passages[0]["text"] == "name | department | office"
+        if response_schema == answers.REVIEW_SCHEMA:
+            return json.dumps({"sources_conflict": False, "answers_question": supported})
+        drafts.append(response_schema)
+        if response_schema == answers.RESPONSE_SCHEMA:
+            return '{"claims":[],"status":"answered"}'
+        assert response_schema["properties"]["claims"]["minItems"] == 1
+        return '{"claims":[{"text":"name and department","citations":[1]}],"status":"answered"}'
+
+    monkeypatch.setattr(generation.Ollama, "generate", generate)
+    question = 'What are the first two column names in "records.csv"?'
+    result = answers.ask(root, question, limit=1)
+    assert result.text == "name and department [1]"
+    assert result.sources[1].location == {"row": 2}
+    assert len(drafts) == 2
+
+    supported = False
+    assert answers.ask(root, question, limit=1).text == answers.INSUFFICIENT
+
+
 def test_ask_lists_matching_files_and_clarifies_which_resume(localai, monkeypatch):
     root, docs, _ = localai
     other = docs.with_name("other")

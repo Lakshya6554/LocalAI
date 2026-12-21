@@ -2,9 +2,9 @@
 
 [Implementation plan](IMPLEMENTATION_PLAN.md) · [Product requirements](PRD_Doc.md)
 
-- **Current milestone** M7 — Background monitoring
-- **Next task** M7.1 — Add native Watchdog monitoring and daemon controls
-- **Progress** 6 of 11 milestone gates passed
+- **Current milestone** M10 — Hybrid retrieval and evaluation
+- **Next task** M10.1 — Benchmark retrieval and citation quality against the M6.4 regression set
+- **Progress** 9 of 11 milestone gates passed
 
 Check off tasks when their behavior has been verified. When passing a milestone gate, add the test command, result, or other evidence below it and update the progress above. Keep any blocker with the affected task.
 
@@ -101,22 +101,36 @@ Windows, Linux, and Compose passed after the file-discovery change. The Windows 
 
 ## M7 — Background monitoring
 
-- [ ] **M7.1** Add native Watchdog monitoring and `daemon start`, `stop`, and `status`. Surface daemon health in `localai status`.
-- [ ] **M7.2** Debounce events and route creates, edits, renames, moves, and deletions through the existing queue and index lifecycle.
-- [ ] **M7.3** Reconcile periodically and at daemon startup to recover from missed events and interrupted jobs.
-- [ ] **M7 gate** Verify every event type, downtime recovery, and usable search during background indexing.
+- [x] **M7.1** Add native Watchdog monitoring and `daemon start`, `stop`, and `status`. Surface daemon health in `localai status`.
+- [x] **M7.2** Debounce events and route creates, edits, renames, moves, and deletions through the existing queue and index lifecycle.
+- [x] **M7.3** Reconcile periodically and at daemon startup to recover from missed events and interrupted jobs.
+- [x] **M7 gate** Verify every event type, downtime recovery, and usable search during background indexing.
+
+M7.1 passed on macOS with Python 3.13 and Watchdog 6.0.0. `PYTHONPATH=src .venv/bin/python -m pytest -q` passed all 50 tests with host FSEvents access. The native monitor test verified duplicate start prevention, health in both status commands, a new file reaching the queue, degraded health after moving the registered folder away, and repeated stops.
+
+M7.2 passed on macOS. All 50 tests passed with `PYTHONPATH=src .venv/bin/python -m pytest -q`. The native daemon test used a fixture embedding model and real Qdrant storage to verify automatic search updates after creation, rapid edits, rename, move, and deletion. It also verified retry after extraction lock contention. A separate offline smoke test used cached MiniLM to retrieve a newly created document.
+
+M7.3 and the M7 gate passed on macOS with `PYTHONPATH=src .venv/bin/python -m pytest -q` (51 passed). Restarting the native daemon recovered a job with an unexpired lease and indexed a document created during downtime. A simulated five-minute deadline recovered a file without a Watchdog event. A foreground query retrieved a published document while the daemon was paused inside embedding, and the replacement became searchable after publication. Embedded Qdrant access is serialized during vector writes.
 
 ## M8 — Image intelligence
 
-- [ ] **M8.1** Add OCR for PNG, JPG, JPEG, and WEBP. Reuse it for scanned PDFs with page references.
-- [ ] **M8.2** Add image captions and visual embeddings. Use a shared model space for cross-modal similarity where supported.
-- [ ] **M8 gate** Find an image by visible text and by description. Verify the original image path and scanned PDF page citations.
+- [x] **M8.1** Add OCR for PNG, JPG, JPEG, and WEBP. Reuse it for scanned PDFs with page references.
+- [x] **M8.2** Add image captions and visual embeddings. Use a shared model space for cross-modal similarity where supported.
+- [x] **M8 gate** Find an image by visible text and by description. Verify the original image path and scanned PDF page citations.
+
+M8.1 passed on macOS. `PYTHONPATH=src .venv/bin/python -m pytest -q` passed 53 tests including offline English OCR, image previews, mixed PDF page citations, and upgrading existing PDF records. The Vite and PyInstaller builds passed. With network downloads disabled, the packaged backend indexed a WEBP and a mixed PDF using the cached MiniLM model. Searching for “Refund deadline” returned the WEBP and PDF page 2 as the top two results.
+
+M8.2 and the M8 gate passed on macOS. `PYTHONPATH=src .venv/bin/python -m pytest -q` passed all 54 tests. `HF_HUB_OFFLINE=1 PYTHONPATH=src .venv/bin/python tests/verify_vision.py ~/.localai/models` accepts one or more cache directories containing the pinned MiniLM, CLIP and ViT-GPT2 models. With separate test and MiniLM caches, the correct numbered photos ranked first for “Chinese architecture” and “a pink flower”. “Refund deadline” retrieved the image and PDF page 2. The packaged backend indexed both photos offline, returned the original path in chat and opened the image preview. Generated captions can misidentify details. Visual scores use provisional thresholds pending broader evaluation.
 
 ## M9 — Video and audio intelligence
 
-- [ ] **M9.1** Use FFmpeg and a Whisper-compatible model to extract and transcribe audio, with timestamped segments for audio and video.
-- [ ] **M9.2** Sample representative video frames, generate descriptions or visual embeddings, and retain frame timestamps.
-- [ ] **M9 gate** Find a spoken passage and a visual scene and verify that each result points to the expected file and timestamp.
+- [x] **M9.1** Use FFmpeg and a Whisper-compatible model to extract and transcribe audio, with timestamped segments for audio and video.
+- [x] **M9.2** Sample representative video frames, generate descriptions or visual embeddings, and retain frame timestamps.
+- [x] **M9 gate** Find a spoken passage and a visual scene and verify that each result points to the expected file and timestamp.
+
+M9.1 passed on macOS. `PYTHONPATH=src .venv/bin/python -m pytest -q` passed 56 tests. The desktop frontend and PyInstaller backend built successfully. With downloads disabled, Whisper Base transcribed a synthesized recording in MP3, WAV, M4A, MP4, MOV and MKV. The packaged backend indexed all six and highlighted the cited transcript segment in its preview response. Semantic search returned the reimbursement sentence from each original file at about 00:00:06.8. A separate MP4 with 65 seconds of additional silence returned the sentence at 00:01:11.850, verifying offsets across multiple windows.
+
+M9.2 and the M9 gate passed on macOS. All 59 tests passed with `PYTHONPATH=src .venv/bin/python -m pytest -q`, including MP4, MOV and MKV frame sampling, both setup orders and deletion cleanup. Vite and PyInstaller builds passed. With downloads disabled, `tests/verify_video.py` verified the Python and packaged backends. A flower scene matched session.mp4 at 00:00:04.000 and silent.mov at 00:00:00.000. Both frame previews resolved, and the reimbursement passage matched session.mp4 at 00:00:06.810–00:00:09.150 with the correct transcript highlight. The fixtures used two static photos per video. Brief or subtle scene changes may be missed.
 
 ## M10 — Hybrid retrieval and evaluation
 

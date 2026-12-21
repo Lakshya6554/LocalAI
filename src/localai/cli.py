@@ -8,7 +8,7 @@ from typing import Annotated
 
 import typer
 
-from localai import answers, extraction, indexing, jobs, retrieval, scanner, workspace
+from localai import answers, daemon, extraction, indexing, jobs, media, retrieval, scanner, vision, workspace
 from localai.status import read_status
 
 app = typer.Typer(help="Manage your LocalAI workspace.", no_args_is_help=True)
@@ -33,6 +33,32 @@ def configure(
 ) -> None:
     with report_errors():
         ctx.obj = workspace_path.expanduser().resolve()
+
+
+daemon_app = typer.Typer(help="Monitor registered folders.", no_args_is_help=True)
+app.add_typer(daemon_app, name="daemon")
+
+
+@daemon_app.command("start")
+def start_daemon(ctx: typer.Context) -> None:
+    """Start monitoring this workspace."""
+    with report_errors():
+        typer.echo(f"Daemon: {daemon.start(ctx.obj)}")
+
+
+@daemon_app.command("stop")
+def stop_daemon(ctx: typer.Context) -> None:
+    """Stop monitoring this workspace."""
+    with report_errors():
+        typer.echo(f"Daemon: {daemon.stop(ctx.obj)}")
+
+
+@daemon_app.command("status")
+def daemon_status(ctx: typer.Context) -> None:
+    """Show monitor health."""
+    with report_errors():
+        workspace.registered_folders(ctx.obj)
+        typer.echo(f"Daemon: {daemon.status(ctx.obj)}")
 
 
 @app.command()
@@ -107,6 +133,25 @@ def extract(ctx: typer.Context) -> None:
     typer.echo(f"Extraction complete: {extracted} extracted, {deleted} removed, {failed} failed")
     if failed:
         raise typer.Exit(code=1)
+
+
+@app.command("setup-speech")
+def setup_speech(ctx: typer.Context) -> None:
+    """Download Whisper Base and enable local transcription in this workspace."""
+    with report_errors():
+        media.setup(ctx.obj)
+    typer.echo("Transcription enabled. Run reindex, extract and index, or use Index files in the app.")
+
+
+@app.command("setup-vision")
+def setup_vision(
+    ctx: typer.Context,
+    video: Annotated[bool, typer.Option("--video", help="Also index scenes in MP4, MOV and MKV files.")] = False,
+) -> None:
+    """Download local caption and CLIP models and enable visual search in this workspace."""
+    with report_errors():
+        vision.setup(ctx.obj, video=video)
+    typer.echo("Visual search enabled. Run reindex, extract and index, or use Index files in the app.")
 
 
 @app.command()
@@ -184,7 +229,8 @@ def status(ctx: typer.Context) -> None:
     typer.echo(f"Running jobs: {state.running}")
     typer.echo(f"Failed jobs: {state.failed}")
     typer.echo(f"Last scan (UTC): {state.last_scan or 'never'}")
-    typer.echo("Daemon: planned")
+    with report_errors():
+        typer.echo(f"Daemon: {daemon.status(ctx.obj)}")
     typer.echo(f"Metadata storage: {state.storage_bytes} bytes")
     for error in state.errors:
         typer.echo(error)

@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 import yaml
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 9
 DEFAULT_CONFIG = "# LocalAI workspace settings\nexclusions: []\n"
 NODE_MODULE_DIRECTORIES = ("node_modules", "node_module")
 
@@ -118,6 +118,46 @@ MIGRATIONS = (
         )
         """,
         f"DELETE FROM files WHERE id IN ({DEPENDENCY_FILE_IDS})",
+    ),
+    (
+        # Older extractors skipped image-only pages even in otherwise searchable PDFs.
+        """
+        INSERT INTO processing_jobs (file_id, revision, operation)
+        SELECT id, revision + 1, 'process' FROM files
+        WHERE present = 1 AND extracted_revision = revision AND lower(path) LIKE '%.pdf'
+        """,
+        """
+        UPDATE files SET revision = revision + 1, indexed_at = NULL
+        WHERE present = 1 AND extracted_revision = revision AND lower(path) LIKE '%.pdf'
+        """,
+    ),
+    (
+        "CREATE TABLE IF NOT EXISTS vision_settings (id INTEGER PRIMARY KEY CHECK (id = 1), model TEXT NOT NULL)",
+        """
+        CREATE TABLE IF NOT EXISTS image_features (
+            file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            caption TEXT NOT NULL,
+            embedding BLOB NOT NULL
+        )
+        """,
+    ),
+    ("CREATE TABLE IF NOT EXISTS speech_settings (id INTEGER PRIMARY KEY CHECK (id = 1), revision TEXT NOT NULL)",),
+    (
+        "CREATE TABLE IF NOT EXISTS video_settings (id INTEGER PRIMARY KEY CHECK (id = 1), model TEXT NOT NULL)",
+        """
+        CREATE TABLE IF NOT EXISTS video_frames (
+            file_id INTEGER NOT NULL,
+            ordinal INTEGER NOT NULL,
+            timestamp_ms INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            embedding BLOB NOT NULL,
+            thumbnail BLOB NOT NULL,
+            PRIMARY KEY (file_id, ordinal),
+            FOREIGN KEY (file_id, ordinal) REFERENCES extracted_blocks(file_id, ordinal) ON DELETE CASCADE
+        )
+        """,
     ),
 )
 

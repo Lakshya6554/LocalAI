@@ -9,7 +9,7 @@ from contextlib import redirect_stdout
 from dataclasses import asdict
 from pathlib import Path
 
-from localai import answers, conversation, embeddings, extraction, generation, indexing, jobs, preview, retrieval, scanner, workspace
+from localai import answers, conversation, embeddings, extraction, generation, indexing, jobs, media, preview, retrieval, scanner, workspace
 from localai.extractors import PROCESSORS
 from localai.status import Status, read_status
 
@@ -126,8 +126,12 @@ def dispatch(root: Path, request: dict) -> dict:
         location.update(request.get("coordinates") or {})
         location = {
             key: value for key, value in location.items()
-            if (key == "sheet" and isinstance(value, str)) or (type(value) is int and 1 <= value <= 100_000_000)
+            if (key == "sheet" and isinstance(value, str))
+            or (key == "frame_ms" and type(value) is int and 0 <= value < 2**63)
+            or (type(value) is int and 1 <= value <= 100_000_000)
         }
+        if path.suffix.lower() in media.FORMATS:
+            return preview.media_preview(root, path, page, location)
         return preview.document_preview(path, page, sheet, location)
 
     warnings = ()

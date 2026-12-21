@@ -66,13 +66,74 @@ localai search "IOT Unit 2" --limit 3
 
 The default workspace is `~/.localai`. Choose a different location with `LOCALAI_WORKSPACE` or `localai --workspace /path/to/workspace init`. Folder registrations use canonical paths and reject overlapping roots. Removing a registration requires confirmation and preserves the original files.
 
-`add` scans the folder and queues supported files. `extract` saves text and its source locations, and `index` makes extracted text searchable. After filesystem changes, run `reindex`, `extract`, then `index`. Use `reindex --retry-failed` before extraction to requeue failed extraction jobs. `status` shows scan errors, queue counts, and how many files still need indexing.
+`add` scans the folder and queues supported files. `extract` saves text and its source locations, and `index` makes extracted text searchable. For manual updates, run `reindex`, `extract`, then `index`. Use `reindex --retry-failed` before extraction to requeue failed extraction jobs. `status` shows scan errors, queue counts, and how many files still need indexing.
+
+To monitor registered folders from the CLI, run `localai daemon start`. Check health with `localai daemon status` or `localai status`. Stop the workspace monitor with `localai daemon stop`. Use the same `--workspace` option before each command if you configured a custom workspace.
+
+The daemon groups rapid changes, rescans affected folders, and automatically extracts and indexes documents. It uses the workspace’s cached embedding model. For a new workspace, run `localai extract` and `localai index` once with a supported document to download the model. The daemon scans registered folders at startup and every five minutes to recover missed changes. It also resumes interrupted jobs. Search remains available while the daemon computes embeddings, though queries can wait briefly for vector writes.
+
+If health shows degraded, check folder access, model availability, and `logs/daemon.log` in the workspace. The daemon retries indexing failures automatically. Check `localai status` for individual extraction failures. Restart the daemon after restoring native file event access.
 
 Use `localai list` to check the folders registered in the active workspace and `localai remove ~/Documents` to remove a registration and its indexed content. Confirm removal when prompted.
 
 The first indexing run downloads the pinned [all-MiniLM-L6-v2 model](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) into the workspace. Embeddings and search run locally with the cached model and embedded Qdrant. Set `HF_HUB_OFFLINE=1` to use the cache without network access. To change models, set `embedding_model` to a sentence-transformer repository ID and `embedding_revision` to its 40-character commit ID in `config.yaml`, then run `index`.
 
-Extraction supports PDFs with selectable text, DOCX, UTF-8 TXT and Markdown, XLSX, and comma-delimited UTF-8 CSV. XLSX extraction reads saved cell values without recalculating formulas.
+Extraction supports PDFs, PNG, JPG, JPEG, WEBP, DOCX, UTF-8 TXT and Markdown, XLSX, and comma-delimited UTF-8 CSV. XLSX extraction reads saved cell values without recalculating formulas.
+
+English OCR runs locally with PyMuPDF’s built-in Tesseract engine and the installed `tessdata.eng` language data. You can search for visible words in images up to 50 megapixels. For PDFs, LocalAI uses selectable text when available and runs OCR on image pages without selectable text. Citations retain the original page number. Check the original for small print and numbers that OCR may misread.
+
+On upgrade, LocalAI queues previously extracted PDFs once to pick up scanned pages. Let the daemon finish or run `localai reindex`, `localai extract`, and `localai index` to include new image formats and refresh PDFs. PDF search results return as indexing completes.
+
+### Search photos by description
+
+To enable visual search for a workspace, run these commands in the CLI with the same workspace as the app. The setup command downloads about 385 MiB of pinned model files once. No photos are uploaded. OCR works independently of this setup.
+
+```bash
+localai setup-vision
+localai reindex
+localai extract
+localai index
+localai search "a pink flower"
+localai ask "Find photos of Chinese architecture"
+```
+
+After setup you can also choose **Index files** in the desktop app. Existing images are queued for processing once. The daemon processes new images with the cached models. A local ViT-GPT2 model generates English captions. CLIP compares descriptions with image content directly, so a photo can match even when the caption omits a detail. Visual search scans the stored image vectors in the selected scope. Large libraries may take longer to search.
+
+Image requests such as “Show me pictures of a bicycle” return possible matches with clickable citations. Generated captions can invent details. Check the original image before relying on a caption.
+
+### Search spoken passages
+
+Enable transcription once per workspace with the CLI. This downloads the pinned multilingual Whisper Base model (about 153 MiB). Video scene search can run independently of transcription.
+
+```bash
+localai setup-speech
+localai reindex
+localai extract
+localai index
+localai search "travel reimbursement" --type mp4
+```
+
+After setup you can use **Index files** in the app or let the daemon discover recordings on its next scan. PyAV uses FFmpeg libraries to decode the first audio track of MP3, WAV, M4A, MP4, MOV and MKV files. Transcription runs locally on the CPU in windows of up to 30 seconds. Allow temporary disk space for a copy of the largest recording.
+
+Search results include the original path and estimated start and end times. Click a citation to see the transcript with the matching segment highlighted. Use **Open original file** to play the recording in its native app and seek to that timestamp. Recordings without speech may have no transcript.
+
+### Find a scene in a video
+
+Enable video analysis for the workspace with the CLI. This also enables photo search and reuses the same cached CLIP and captioning models. Speech setup is optional, including for silent videos.
+
+```bash
+localai setup-vision --video
+localai reindex
+localai extract
+localai index
+localai ask "Find scenes of a pink flower"
+```
+
+After setup, **Index files** in the app also works. LocalAI samples MP4, MOV and MKV files, skips near-duplicate frames and saves thumbnails, generated captions and visual embeddings locally. A scene citation opens the sampled frame and shows its timestamp. For playback, open the original file and seek to that time.
+
+LocalAI checks at most one frame per second and spaces checks farther apart for videos longer than four minutes, targeting about 240 checks for a long recording. Brief scenes and subtle changes can be missed. A timestamp identifies a sampled frame and may be later than the start of the scene. Check the preview before trusting caption details.
+
+### Folder exclusions
 
 LocalAI always skips `node_modules` and `node_module` at any depth. When an existing workspace is opened, LocalAI clears queued jobs and extracted text for those directories and removes them from search results. Run `localai index` to clean up any leftover vectors.
 
@@ -136,7 +197,7 @@ The checklist can install a checksum-verified Ollama runtime in the workspace on
 
 Open the macOS DMG and drag **LocalAI** into Applications, run the Windows Setup executable, or make the Linux AppImage executable and open it. The macOS development build uses ad-hoc signing for local testing. The build instructions below produce an installer for the machine on which you run them.
 
-Choose **Workspace** to add and index folders, then ask a question in chat. Conversations and their search scopes stay on this device. Use the scope picker to select the folders a chat can search. Clear the selection and apply it to search all registered folders. Click a citation to preview the file in a right-hand pane while keeping the chat open. The pane supports PDF pages, DOCX text and tables, plain text, formatted Markdown, CSV rows, and XLSX sheets. Use **Open original file** for the full document in its native app. Use **Model settings** to change the Ollama model or loopback port. On Windows, set `$env:OLLAMA_NO_CLOUD = "1"` in PowerShell before running `ollama serve`.
+Choose **Workspace** to add and index folders, then ask a question in chat. Conversations and their search scopes stay on this device. Use the scope picker to select the folders a chat can search. Clear the selection and apply it to search all registered folders. Click a citation to preview the file in a right-hand pane while keeping the chat open. The pane supports images, sampled video frames, timestamped transcripts, PDF pages, DOCX text and tables, plain text, formatted Markdown, CSV rows, and XLSX sheets. Use **Open original file** for the full document in its native app. Use **Model settings** to change the Ollama model or loopback port. On Windows, set `$env:OLLAMA_NO_CLOUD = "1"` in PowerShell before running `ollama serve`.
 
 Name a file in your question to search its contents. Use its extension and quote names or paths with spaces, as in `What does "Policies/Travel Notes.pdf" say about refunds?` If a name matches multiple files, use one of the paths in the response or narrow the chat scope. The same reference syntax works in the CLI `search` and `ask` commands.
 
@@ -190,7 +251,7 @@ With Ollama running and `qwen2.5:1.5b` installed, run `npm run smoke` from `desk
 
 ## Roadmap
 
-M6 adds a chat-first desktop experience for macOS, Windows, and Linux, with conversation history and clickable document citations. Later milestones add automatic folder monitoring, image and recording search, and hybrid keyword and semantic retrieval.
+M6 adds a chat-first desktop experience for macOS, Windows, and Linux, with conversation history and clickable document citations. M7 adds automatic indexing through the CLI daemon. M8 adds local OCR and optional visual search. M9 adds search for spoken passages and video scenes. M10 covers hybrid retrieval and evaluation.
 
 ## Project documents
 

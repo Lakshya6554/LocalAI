@@ -4,7 +4,10 @@ import csv
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+
+from localai import media, ocr
 
 ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)(.*)$")
 SETEXT_HEADING = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
@@ -14,6 +17,9 @@ FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
 @dataclass(frozen=True)
 class Location:
     page: int | None = None
+    timestamp_start: int | None = None
+    timestamp_end: int | None = None
+    segment: int | None = None
     section: str | None = None
     line_start: int | None = None
     line_end: int | None = None
@@ -87,6 +93,12 @@ def markdown_sections(path: Path) -> Iterator[TextBlock]:
     yield from text_sections(path, markdown=True)
 
 
+def image_blocks(path: Path) -> Iterator[TextBlock]:
+    text = ocr.image_text(path)
+    if text:
+        yield TextBlock(text, Location())
+
+
 def pdf_pages(path: Path) -> Iterator[TextBlock]:
     import pymupdf
 
@@ -95,6 +107,8 @@ def pdf_pages(path: Path) -> Iterator[TextBlock]:
             raise ValueError("PDF requires a password.")
         for number, page in enumerate(document, start=1):
             text = page.get_text(sort=True).strip()
+            if not text and page.get_image_info():
+                text = ocr.page_text(page)
             if text:
                 yield TextBlock(text, Location(page=number))
 
@@ -161,7 +175,17 @@ def excel_rows(path: Path) -> Iterator[TextBlock]:
         workbook.close()
 
 
-PROCESSORS: dict[str, Callable[[Path], Iterator[TextBlock]]] = {
+def transcript_blocks(path: Path, *, root: Path, check_lease: Callable[[], None]) -> Iterator[TextBlock]:
+    for number, (text, start, end) in enumerate(media.transcribe(root, path, check_lease), 1):
+        yield TextBlock(text, Location(timestamp_start=start, timestamp_end=end, segment=number))
+
+
+# Search filters compare processor identity. Only JPG and JPEG share a format.
+IMAGE_PROCESSORS = {kind: partial(image_blocks) for kind in set(ocr.IMAGE_TYPES.values())}
+
+PROCESSORS: dict[str, Callable[..., Iterator[TextBlock]]] = {
+    **{suffix: partial(transcript_blocks) for suffix in media.FORMATS},
+    **{suffix: IMAGE_PROCESSORS[kind] for suffix, kind in ocr.IMAGE_TYPES.items()},
     ".txt": text_sections,
     ".md": markdown_sections,
     ".markdown": markdown_sections,

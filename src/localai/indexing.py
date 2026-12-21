@@ -1,11 +1,12 @@
 """Publish searchable text and vectors without exposing partial index writes."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+from filelock import FileLock, Timeout
 from qdrant_client import QdrantClient, models
 
 from localai.chunking import Chunk, split_block
@@ -31,15 +32,25 @@ class IndexResult:
 
 
 @contextmanager
+def exclusive(workspace: Path, name: str) -> Iterator[None]:
+    try:
+        with FileLock(workspace / name, timeout=15):
+            yield
+    except Timeout as error:
+        raise WorkspaceError("The local vector index is busy. Try again shortly.") from error
+
+
+@contextmanager
 def open_vectors(workspace: Path) -> Iterator[QdrantClient]:
-    try:
-        client = QdrantClient(path=str(workspace / "qdrant"))
-    except (ValueError, RuntimeError) as error:
-        raise WorkspaceError(f"Could not open the local vector index: {error}") from error
-    try:
-        yield client
-    finally:
-        client.close()
+    with exclusive(workspace, "vectors.lock"):
+        try:
+            client = QdrantClient(path=str(workspace / "qdrant"))
+        except (ValueError, RuntimeError) as error:
+            raise WorkspaceError(f"Could not open the local vector index: {error}") from error
+        try:
+            yield client
+        finally:
+            client.close()
 
 
 def pending_files(workspace: Path, collection: str) -> list[IndexCandidate]:
@@ -116,13 +127,13 @@ def prune_removed(workspace: Path) -> None:
     with connect(workspace) as connection:
         has_batches = connection.execute("SELECT 1 FROM vector_batches LIMIT 1").fetchone()
     if has_batches:
-        with open_vectors(workspace) as client:
+        with exclusive(workspace, "writer.lock"), open_vectors(workspace) as client:
             prune_stale(workspace, client)
 
 
 def index_file(
     workspace: Path,
-    client: QdrantClient,
+    client: QdrantClient | None,
     settings: EmbeddingSettings,
     embedder: Embedder,
     file: IndexCandidate,
@@ -151,7 +162,9 @@ def index_file(
         ]
         if len(points) != len(batch):
             raise WorkspaceError("The embedding model returned an unexpected number of vectors.")
-        client.upsert(collection, points=points, wait=True)
+        # Background embedding runs without the vector lock. Publish only a batch at a time.
+        with (open_vectors(workspace) if client is None else nullcontext(client)) as store:
+            store.upsert(collection, points=points, wait=True)
         with connect(workspace) as connection:
             connection.executemany(
                 "INSERT INTO vector_chunks (point_id, batch_id, text, location) VALUES (?, ?, ?, ?)",
@@ -170,10 +183,17 @@ def index_file(
     return IndexResult(file.path, count, skipped=result.rowcount == 0)
 
 
-def index_pending(workspace: Path) -> Iterator[IndexResult]:
+def index_pending(
+    workspace: Path, *, model_loader: Callable[[EmbeddingSettings], Embedder] | None = None
+) -> Iterator[IndexResult]:
     settings = settings_for(workspace)
-    # Migrate and validate the workspace before opening an embedded vector store.
-    with connect(workspace), open_vectors(workspace) as client:
+    # Never prune another writer's incomplete batch between vector store sessions.
+    with connect(workspace), exclusive(workspace, "writer.lock"):
+        yield from _index_pending(workspace, settings, model_loader)
+
+
+def _index_pending(workspace, settings, model_loader):
+    with open_vectors(workspace) as client:
         collection = settings.collection
         exists = client.collection_exists(collection)
         if not exists:
@@ -186,18 +206,22 @@ def index_pending(workspace: Path) -> Iterator[IndexResult]:
                     (collection,),
                 )
         prune_stale(workspace, client)
-        pending = pending_files(workspace, collection)
-        if not pending:
-            return
-        embedder = Embedder(workspace, settings)
-        if not exists:
+    pending = pending_files(workspace, collection)
+    if not pending:
+        return
+    embedder = model_loader(settings) if model_loader else Embedder(workspace, settings)
+    if not exists:
+        with open_vectors(workspace) as client:
             client.create_collection(
                 collection, vectors_config=models.VectorParams(size=embedder.dimensions, distance=models.Distance.COSINE)
             )
+    # Keep a single client for bulk foreground indexing.
+    with (nullcontext(None) if model_loader else open_vectors(workspace)) as client:
         for file in pending:
             try:
                 result = index_file(workspace, client, settings, embedder, file)
             except Exception as error:
                 result = IndexResult(file.path, error=str(error) or type(error).__name__)
             yield result
+    with open_vectors(workspace) as client:
         prune_stale(workspace, client)

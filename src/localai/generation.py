@@ -19,6 +19,10 @@ class ModelError(WorkspaceError):
     """An Ollama runtime or model configuration error."""
 
 
+class IncompleteAnswer(WorkspaceError):
+    """The local model returned an incomplete answer."""
+
+
 @dataclass(frozen=True)
 class Ollama:
     model: str
@@ -84,7 +88,7 @@ class Ollama:
             or not isinstance(content, str)
             or not content.strip()
         ):
-            raise WorkspaceError("Ollama did not produce a complete answer. Try a more specific question.")
+            raise IncompleteAnswer("Ollama did not produce a complete answer. Try a more specific question.")
         return content.strip()
 
 

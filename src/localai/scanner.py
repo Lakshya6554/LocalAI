@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from localai import media
 from localai.extractors import PROCESSORS
 from localai.file_access import is_link, open_child, open_regular, open_root, stat_entry
 from localai.jobs import enqueue
@@ -80,7 +81,7 @@ def is_excluded(path: Path, is_directory: bool, patterns: tuple[str, ...]) -> bo
 
 
 def discover(
-    folder: Path, workspace: Path, patterns: tuple[str, ...]
+    folder: Path, workspace: Path, patterns: tuple[str, ...], *, speech: bool = False, video: bool = False
 ) -> tuple[dict[Path, FileSnapshot], dict[Path, str]]:
     files: dict[Path, FileSnapshot] = {}
     errors: dict[Path, str] = {}
@@ -107,6 +108,8 @@ def discover(
                                 walk(child, path)
                         elif (
                             path.suffix.lower() in PROCESSORS
+                            and (speech or path.suffix.lower() not in media.FORMATS
+                                 or (video and path.suffix.lower() in media.VIDEO_TYPES))
                             and entry.is_file(follow_symlinks=False)
                         ):
                             files[path] = read_file(directory, path)
@@ -175,7 +178,9 @@ def reconcile(workspace: Path, folder: Path, patterns: tuple[str, ...]) -> ScanR
         if registered is None:
             raise WorkspaceError(f"Folder is not registered: {folder}")
         folder_id = registered["id"]
-        files, errors = discover(folder, workspace, patterns)
+        speech = connection.execute("SELECT 1 FROM speech_settings").fetchone() is not None
+        video = connection.execute("SELECT 1 FROM video_settings").fetchone() is not None
+        files, errors = discover(folder, workspace, patterns, speech=speech, video=video)
         existing = {
             Path(row["path"]): row for row in connection.execute(
                 "SELECT * FROM files WHERE folder_id = ? AND present = 1", (folder_id,)

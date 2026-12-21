@@ -19,6 +19,16 @@ function FileGrid({ data }) {
 
 function FilePreview({ data, name }) {
   switch (data.kind) {
+    case 'frame':
+      return <img className="preview-pdf" src={`data:image/jpeg;base64,${data.image}`} alt={`${name} at ${data.time}`} />;
+    case 'transcript':
+      return <div className="preview-paper" aria-label="Transcript">{data.segments.map((segment, index) =>
+        <p key={index} className={segment.focus ? 'cited-line' : undefined}>
+          <strong>{segment.time}</strong><br />{segment.text}
+        </p>
+      )}</div>;
+    case 'image':
+      return <img className="preview-pdf" src={`data:image/png;base64,${data.image}`} alt={name} />;
     case 'pdf':
       return <img className="preview-pdf" src={`data:image/png;base64,${data.image}`} alt={`${name}, page ${data.page}`} />;
     case 'markdown':
